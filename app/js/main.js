@@ -301,7 +301,10 @@ async function startStream(deviceId) {
 }
 
 function openCamera() {
-  if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext || !$('cam').showModal) { $('capture-file').click(); return; }
+  // Phones and tablets: hand over to the device's own camera app. It is full screen, has its own
+  // shutter and flip buttons, and works where a page (or an embedded page) gets no live stream.
+  const handheld = matchMedia('(hover: none) and (pointer: coarse)').matches;
+  if (handheld || !navigator.mediaDevices?.getUserMedia || !window.isSecureContext || !$('cam').showModal) { $('capture-file').click(); return; }
   $('cam-count').hidden = true;
   $('cam').showModal();
   startStream();
