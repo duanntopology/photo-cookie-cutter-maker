@@ -501,7 +501,7 @@ function stamp() {
 }
 function fileStem() {
   const name = tidyName(state.meta.name || state.photoName || 'Face');
-  return `${name}_cookie_cutter_${stamp()}_v${state.meta.version}`;
+  return `${name}_CC_${stamp()}_v${state.meta.version}`;
 }
 function showFilename() { $('filename').textContent = `Saves as ${fileStem()}.3mf`; $('s-file').textContent = `${fileStem()}.3mf`; }
 
