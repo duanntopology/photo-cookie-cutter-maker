@@ -15,10 +15,10 @@ Add a photo and save: that is all it needs. Every setting sits in a fold-away se
 
 - Size, cutter depth, cookie thickness, feature depth (how deep the face lines press in), line width, with a live side view
 - Thresholds for the outline and the hair, plus outline smoothing
-- Each face detail on or off, eye, nose and mouth styles, feature size
+- Each face detail on or off, eye, nose (nostril wings, nostrils only, bridge, base line) and mouth styles, feature size
 - Glasses: found automatically from the frame lines around the eyes (threshold), or forced on or off; size
 - "Trace from photo": a threshold that adds dark detail from the photo itself (glasses, beard edges)
-- Mirror for stamping, push-out holes, wall, edge, plate and rim thickness
+- Mirror for stamping, push-out holes, file name recessed 0.6 mm into the back, wall, edge, plate and rim thickness
 
 ## Printing
 

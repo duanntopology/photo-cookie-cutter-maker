@@ -26,7 +26,7 @@ export const DEFAULTS = {
   mouthOn: true, mouthStyle: 'line', featScale: 1.1,
   glasses: 'auto', glassesT: 0.35, glassesScale: 1,
   trace: 'off', traceT: 0.2,
-  mirror: true, holes: true,
+  mirror: true, holes: true, label: true,
   plate: 1.6, flange: 4, wall: 1.6, edge: 0.8,
 };
 
@@ -44,6 +44,8 @@ const NOSE_WINGS = [131, 49, 129, 64, 98, 97, 2, 326, 327, 294, 358, 279, 360];
 // one long line down the side of the bridge into the wings; the side depends on which way the nose points
 const NOSE_SIDE_R = [174, 217, 198, 209, 49, 129, 64, 98, 97, 2, 326, 327, 294, 358, 279];
 const NOSE_SIDE_L = [399, 437, 420, 429, 279, 358, 294, 327, 326, 2, 97, 98, 64, 129, 49];
+// the two nostril openings, each from its outer end to its inner end (checked on a labelled zoom)
+const NOSTRILS = [[75, 60, 20], [305, 290, 250]];
 const LIP_UP_OUT = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291];
 const LIP_LO_OUT = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291];
 const LIP_UP_IN = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308];
@@ -117,6 +119,95 @@ function scaleAbout(pts, s) {
 }
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+// ---- file name, recessed into the bed face of the back plate ---------------------------------
+// Letters are drawn on a canvas and traced, so no font file is needed. Shapes are cached in mm,
+// centred on 0,0 and already flipped left-right so they read correctly when the cutter is turned over.
+const LABEL_FONT = 'Arial, Helvetica, sans-serif';
+const LABEL_PPM = 10;                       // raster pixels per mm
+const labelCache = new Map();
+let labelCv = null;
+function labelCtx(wpx = 8, hpx = 8) {
+  if (!labelCv) labelCv = document.createElement('canvas');
+  labelCv.width = wpx; labelCv.height = hpx;
+  return labelCv.getContext('2d', { willReadFrequently: true });
+}
+
+// Best split of the name into n lines at its underscores (smallest widest line).
+function labelLayouts(text, measure) {
+  const tok = text.split('_').filter(Boolean);
+  const out = [];
+  const join = (a, b) => tok.slice(a, b).join('_');
+  if (!tok.length) return out;
+  out.push([join(0, tok.length)]);
+  let best = null;
+  for (let i = 1; i < tok.length; i++) {
+    const l = [join(0, i), join(i, tok.length)], m = Math.max(...l.map(measure));
+    if (!best || m < best.m) best = { l, m };
+  }
+  if (best) out.push(best.l);
+  best = null;
+  for (let i = 1; i < tok.length; i++) for (let j = i + 1; j < tok.length; j++) {
+    const l = [join(0, i), join(i, j), join(j, tok.length)], m = Math.max(...l.map(measure));
+    if (!best || m < best.m) best = { l, m };
+  }
+  if (best) out.push(best.l);
+  return out;
+}
+
+// Largest text that fits inside `region` (a shape in mm). Returns { lines, capH, cx, top, boxes } or null.
+function fitLabel(text, region) {
+  const ctx = labelCtx();
+  ctx.font = `700 100px ${LABEL_FONT}`;
+  const capPx = ctx.measureText('H').actualBoundingBoxAscent || 72;
+  const measure = t => ctx.measureText(t).width;
+  const layouts = labelLayouts(text, measure).map(l => ({ l, wpx: l.map(measure) }));
+  const b = region.bounds(), bw = b.max[0] - b.min[0], bh = b.max[1] - b.min[1];
+  for (const capH of [6, 5.5, 5, 4.5, 4, 3.5]) {
+    const s = capH / capPx, lh = capH * 1.6, desc = capH * 0.28, pad = 0.5;
+    for (const { l, wpx } of layouts) {
+      const ws = wpx.map(v => v * s);
+      if (Math.max(...ws) + 2 * pad > bw) continue;
+      const H = capH + (l.length - 1) * lh + desc;
+      for (const fy of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) {
+        for (const fx of [0.5, 0.44, 0.56]) {
+          const cx = b.min[0] + fx * bw, top = b.min[1] + fy * bh + H / 2;
+          const boxes = ws.map((wv, i) => {
+            const y1 = top - i * lh + pad, y0 = top - i * lh - capH - desc - pad;
+            return [[cx - wv / 2 - pad, y0], [cx + wv / 2 + pad, y0], [cx + wv / 2 + pad, y1], [cx - wv / 2 - pad, y1]];
+          });
+          if (sub(positive(boxes), region).area() < 0.02) return { lines: l, capH, lh, cx, top, boxes };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// Traced letter outlines for a fitted label: polygons in mm about (0, 0) = centre of the top line's cap top.
+function labelPolys(fit) {
+  const key = `${fit.lines.join('|')}@${fit.capH}`;
+  if (labelCache.has(key)) return labelCache.get(key);
+  const ctx0 = labelCtx();
+  ctx0.font = `700 100px ${LABEL_FONT}`;
+  const capPx = ctx0.measureText('H').actualBoundingBoxAscent || 72;
+  const fpx = (100 * fit.capH * LABEL_PPM) / capPx;
+  ctx0.font = `700 ${fpx}px ${LABEL_FONT}`;
+  const wmax = Math.max(...fit.lines.map(t => ctx0.measureText(t).width));
+  const m = 6, capP = fit.capH * LABEL_PPM, lhP = fit.lh * LABEL_PPM;
+  const W = Math.ceil(wmax) + 2 * m, H = Math.ceil(capP + (fit.lines.length - 1) * lhP + capP * 0.4) + 2 * m;
+  const ctx = labelCtx(W, H);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#fff'; ctx.font = `700 ${fpx}px ${LABEL_FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  fit.lines.forEach((t, i) => ctx.fillText(t, W / 2, m + capP + i * lhP));
+  const px = ctx.getImageData(0, 0, W, H).data, field = new Float32Array(W * H);
+  for (let i = 0; i < field.length; i++) field[i] = px[4 * i] / 255;
+  // x is negated: the label is read from underneath
+  const polys = contours(field, W, H, 0.5).map(loop => loop.map(([u, v]) => [-(u * W - W / 2) / LABEL_PPM, -(v * H - m) / LABEL_PPM]));
+  if (labelCache.size > 12) labelCache.clear();
+  labelCache.set(key, polys);
+  return polys;
+}
 
 // ---- glasses --------------------------------------------------------------------------------
 // Frames show up as dark lines around the eyes. Two identical lens shapes (superellipses: round
@@ -373,7 +464,17 @@ function run(an, p, wantMesh) {
         const tip = an.pts[4][0], mid = (an.pts[129][0] + an.pts[358][0]) / 2;
         idx = tip > mid ? NOSE_SIDE_L : NOSE_SIDE_R;
       }
-      const nose = stroke(chaikin(scaleAbout(idx.map(P), fs), 2), w);
+      let nose;
+      if (p.noseStyle === 'nostrils') {
+        // two short ovals; scaled together about the nose centre so Feature size spreads them too
+        const flat = scaleAbout(NOSTRILS.flat().map(P), fs);
+        nose = unionAll([0, 1].map(s => {
+          const [a, b, c2] = flat.slice(3 * s, 3 * s + 3);
+          const pts = [[b[0] + 0.25 * (a[0] - b[0]), b[1] + 0.25 * (a[1] - b[1])], b, c2];
+          const len = dist(pts[0], b) + dist(b, c2);
+          return stroke(chaikin(pts, 2), Math.min(2.8, Math.max(1.3 * w, 0.62 * len)));
+        }));
+      } else nose = stroke(chaikin(scaleAbout(idx.map(P), fs), 2), w);
       zone.push(off(nose, 1.5));
       if (p.noseOn) parts.push(nose);
     }
@@ -436,9 +537,21 @@ function run(an, p, wantMesh) {
   const plate2 = off(S, p.wall + p.flange);
   let plate = plate2;
   let holes = 0;
+  // file name on the back: placed first, so the push-out holes keep clear of it
+  let label = null, labelDepth = 0;
+  const labelText = String(p.labelText || '').trim();
+  if (p.label && labelText) {
+    labelDepth = Math.min(0.6, tb - 0.8);
+    if (labelDepth < 0.19) warnings.push('The back plate is too thin for the file name: make it 1 mm or thicker.');
+    else {
+      label = fitLabel(labelText, simp(off(plate2, -1.2), 0.15));
+      if (!label) warnings.push('The file name does not fit on the back at this size, so it was left off.');
+    }
+  }
   if (p.holes) {
     const r = 3.5, pitch = 2 * r + 5.5;
-    const allowed = sub(off(S, -(r + 1.6)), off(D, r + 1.0));
+    let allowed = sub(off(S, -(r + 1.6)), off(D, r + 1.0));
+    if (label) allowed = sub(allowed, off(positive(label.boxes), r + 0.6));
     if (!allowed.isEmpty()) {
       const cand = [];
       for (let j = 0, y = sb.min[1]; y <= sb.max[1]; y += pitch * 0.866, j++) {
@@ -465,7 +578,11 @@ function run(an, p, wantMesh) {
     solids.push(k(thick.extrude(tb + H)));
   }
   if (!D.isEmpty()) solids.push(k(D.extrude(tb + ridge)));
-  const solid = k(Manifold.union(solids));
+  let solid = k(Manifold.union(solids));
+  if (label) {
+    const text = simp(evenOdd(labelPolys(label).map(l => l.map(([x, y]) => [x + label.cx, y + label.top]))), 0.02);
+    if (!text.isEmpty()) solid = k(solid.subtract(k(k(text.extrude(labelDepth + 0.4)).translate([0, 0, -0.4]))));
+  }
   const mesh = solid.getMesh();
   const np = mesh.numProp;
   let positions;
@@ -479,7 +596,7 @@ function run(an, p, wantMesh) {
   out.mesh = { positions, indices: Uint32Array.from(mesh.triVerts) };
   Object.assign(out.stats, {
     fullW: bb.max[0] - bb.min[0], fullH: bb.max[1] - bb.min[1], height: bb.max[2] - bb.min[2],
-    volume: solid.volume(), tris: mesh.triVerts.length / 3, ridge, setback, holes, pieces: solid.decompose().map(k).length,
+    volume: solid.volume(), tris: mesh.triVerts.length / 3, ridge, setback, holes, label: label ? { lines: label.lines, capH: label.capH, depth: labelDepth } : null, pieces: solid.decompose().map(k).length,
   });
   return out;
 }

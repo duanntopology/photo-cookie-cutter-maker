@@ -37,7 +37,7 @@ const SPEC = {
     { id: 'eyeStyle', type: 'select', label: 'Eye style', sub: 'eyesOn', options: [['solid', 'Solid'], ['outline', 'Outline and pupil'], ['lid', 'Lid line']] },
     { id: 'browsOn', type: 'check', label: 'Eyebrows' },
     { id: 'noseOn', type: 'check', label: 'Nose' },
-    { id: 'noseStyle', type: 'select', label: 'Nose style', sub: 'noseOn', options: [['wings', 'Nostril wings'], ['side', 'Bridge and wings'], ['base', 'Base line']] },
+    { id: 'noseStyle', type: 'select', label: 'Nose style', sub: 'noseOn', options: [['wings', 'Nostril wings'], ['nostrils', 'Nostrils only'], ['side', 'Bridge and wings'], ['base', 'Base line']] },
     { id: 'glasses', type: 'select', label: 'Glasses', options: [['auto', 'Auto'], ['on', 'Always'], ['off', 'Never']] },
     { id: 'glassesT', type: 'range', label: 'Glasses threshold', min: 0.15, max: 0.9, step: 0.01, fmt: pct, subIs: ['glasses', 'auto'], hint: 'Lower shows fainter frames.' },
     { id: 'glassesScale', type: 'range', label: 'Glasses size', min: 0.8, max: 1.3, step: 0.02, fmt: pct, subNot: ['glasses', 'off'] },
@@ -50,6 +50,7 @@ const SPEC = {
   'c-body': [
     { id: 'mirror', type: 'check', label: 'Mirror for stamping', hint: 'Keep on so the cookie reads the same way round as the photo.' },
     { id: 'holes', type: 'check', label: 'Push-out holes in the back plate' },
+    { id: 'label', type: 'check', label: 'File name on the back', hint: 'Recessed into the back plate, so you can tell cutters apart.' },
   ],
   'c-adv': [
     { id: 'edge', type: 'range', label: 'Cutting edge', min: 0.45, max: 1.2, step: 0.05, fmt: mm2 },
@@ -118,6 +119,7 @@ function renderControls() {
     $(`m-${key}`).addEventListener('input', e => {
       state.meta[key] = key === 'version' ? Math.max(1, Math.min(99, Math.round(+e.target.value || 1))) : e.target.value;
       save(); showFilename();
+      if (key === 'name' || key === 'version') { clearTimeout(labelTimer); labelTimer = setTimeout(rebuild, 500); }
     });
   }
 }
@@ -130,7 +132,7 @@ function summaries() {
   const on = [p.hairOn && 'hairline', p.eyesOn && 'eyes', p.browsOn && 'eyebrows', p.noseOn && 'nose', p.mouthOn && 'mouth',
     p.glasses === 'on' ? 'glasses' : p.glasses === 'auto' ? 'glasses if worn' : '', p.trace !== 'off' && 'photo trace'].filter(Boolean).join(', ');
   $('s-details').textContent = on ? on[0].toUpperCase() + on.slice(1) : 'Outline only';
-  $('s-body').textContent = [p.mirror ? 'Mirrored for stamping' : 'Not mirrored', p.holes ? 'push-out holes' : 'solid back'].join(' · ');
+  $('s-body').textContent = [p.mirror ? 'Mirrored for stamping' : 'Not mirrored', p.holes ? 'push-out holes' : 'solid back', p.label ? 'name on the back' : ''].filter(Boolean).join(' · ');
 }
 
 // Side view: the cutter pressed down through the dough onto the bench, to scale.
@@ -370,12 +372,13 @@ function glassesNote(res) {
 }
 
 let view3d = null;
+let labelTimer = 0;
 function rebuild() {
   if (!state.an) return;
   clearTimeout(meshTimer);
   const t0 = performance.now();
   let res;
-  try { res = build(state.an, state.p, true); }
+  try { res = build(state.an, { ...state.p, labelText: fileStem() }, true); }
   catch (e) { console.error(e); status(`Could not build the cutter: ${e.message || e}`, 'error'); return; }
   state.result = res;
   state.buildMs = performance.now() - t0;
@@ -392,7 +395,7 @@ function rebuild() {
   if (res.stats.pieces > 1) warnings.push('The model came out in more than one piece. Turn on a back plate thicker than 0.');
   drawFlat();
   glassesNote(res);
-  view3d.setMesh(res.mesh.positions, res.mesh.indices);
+  view3d.setMesh(res.mesh.positions, res.mesh.indices, res.stats.label ? res.stats.label.depth : null);
   showStats(res.stats, warnings);
   $('export').disabled = false;
   status(state.an.hasFace ? 'Ready. Adjust the settings, then save the 3MF.' : 'Ready, outline only.', '');

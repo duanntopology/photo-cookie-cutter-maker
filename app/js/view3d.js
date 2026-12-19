@@ -24,7 +24,11 @@ export class View3D {
     const fill = new THREE.DirectionalLight(0xffffff, 0.5);
     fill.position.set(180, 120, 80);
     this.scene.add(fill);
-    this.material = new THREE.MeshStandardMaterial({ color: 0xd9345b, roughness: 0.55, metalness: 0.0, flatShading: true });
+    // from underneath, at a slant: shows the file name recessed into the back when the cutter is turned over
+    const under = new THREE.DirectionalLight(0xffffff, 1.3);
+    under.position.set(-140, 160, -200);
+    this.scene.add(under);
+    this.material = new THREE.MeshStandardMaterial({ color: 0xd9345b, roughness: 0.55, metalness: 0.0, flatShading: true, vertexColors: true });
     this.mesh = null;
     this.bed = null;
     this.fitted = false;
@@ -56,13 +60,24 @@ export class View3D {
     this.scene.add(g);
   }
 
-  setMesh(positions, indices) {
+  // shadeZ: faces lying flat at this height (the floor of the recessed file name) are drawn darker,
+  // so the name can be read when the cutter is turned over.
+  setMesh(positions, indices, shadeZ = null) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setIndex(new THREE.BufferAttribute(indices, 1));
     const flat = geo.toNonIndexed();
     flat.computeVertexNormals();
     geo.dispose();
+    {
+      const pos = flat.attributes.position.array, col = new Float32Array(pos.length).fill(1);
+      if (shadeZ != null) {
+        for (let t = 0; t < pos.length; t += 9) {
+          if (Math.abs(pos[t + 2] - shadeZ) < 1e-3 && Math.abs(pos[t + 5] - shadeZ) < 1e-3 && Math.abs(pos[t + 8] - shadeZ) < 1e-3) col.fill(0.38, t, t + 9);
+        }
+      }
+      flat.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    }
     if (this.mesh) { this.mesh.geometry.dispose(); this.mesh.geometry = flat; }
     else { this.mesh = new THREE.Mesh(flat, this.material); this.scene.add(this.mesh); }
     flat.computeBoundingSphere();
