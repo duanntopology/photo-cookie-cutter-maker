@@ -22,7 +22,7 @@ export const DEFAULTS = {
   size: 90, depth: 14, imprint: 2.5, dough: 6, line: 1.0,
   outlineT: 0.5, smooth: 1.5, neck: false, hats: false,
   hairOn: true, hairT: 0.5,
-  eyesOn: true, eyeStyle: 'solid', browsOn: true, noseOn: true,
+  eyesOn: true, eyeStyle: 'solid', browsOn: true, noseOn: true, noseStyle: 'wings',
   mouthOn: true, mouthStyle: 'line', featScale: 1.1,
   glasses: 'auto', glassesT: 0.35, glassesScale: 1,
   trace: 'off', traceT: 0.2,
@@ -39,6 +39,11 @@ const R_IRIS = [468, 469, 470, 471, 472], L_IRIS = [473, 474, 475, 476, 477];
 const R_BROW_UP = [70, 63, 105, 66, 107], R_BROW_LO = [46, 53, 52, 65, 55];
 const L_BROW_UP = [300, 293, 334, 296, 336], L_BROW_LO = [276, 283, 282, 295, 285];
 const NOSE_BASE = [64, 98, 97, 2, 326, 327, 294];
+// base line plus a hook up and around each nostril wing: "( ‿ )"
+const NOSE_WINGS = [131, 49, 129, 64, 98, 97, 2, 326, 327, 294, 358, 279, 360];
+// one long line down the side of the bridge into the wings; the side depends on which way the nose points
+const NOSE_SIDE_R = [174, 217, 198, 209, 49, 129, 64, 98, 97, 2, 326, 327, 294, 358, 279];
+const NOSE_SIDE_L = [399, 437, 420, 429, 279, 358, 294, 327, 326, 2, 97, 98, 64, 129, 49];
 const LIP_UP_OUT = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291];
 const LIP_LO_OUT = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291];
 const LIP_UP_IN = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308];
@@ -361,7 +366,14 @@ function run(an, p, wantMesh) {
       if (p.browsOn) parts.push(br);
     }
     {
-      const nose = stroke(chaikin(scaleAbout(NOSE_BASE.map(P), fs), 2), w);
+      let idx = NOSE_WINGS;
+      if (p.noseStyle === 'base') idx = NOSE_BASE;
+      else if (p.noseStyle === 'side') {
+        // tip nearer the image-right wing = nose points right = draw the bridge on that side
+        const tip = an.pts[4][0], mid = (an.pts[129][0] + an.pts[358][0]) / 2;
+        idx = tip > mid ? NOSE_SIDE_L : NOSE_SIDE_R;
+      }
+      const nose = stroke(chaikin(scaleAbout(idx.map(P), fs), 2), w);
       zone.push(off(nose, 1.5));
       if (p.noseOn) parts.push(nose);
     }

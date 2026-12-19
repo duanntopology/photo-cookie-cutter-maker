@@ -13,7 +13,7 @@ Everything runs in your browser. The photo is never uploaded.
 
 - Size, cutter depth, imprint depth, dough thickness, line width
 - Thresholds for the outline and the hair, plus outline smoothing
-- Each face detail on or off, eye and mouth styles, feature size
+- Each face detail on or off, eye, nose and mouth styles, feature size
 - Glasses: found automatically from the frame lines around the eyes (threshold), or forced on or off; size
 - "Trace from photo": a threshold that adds dark detail from the photo itself (glasses, beard edges)
 - Mirror for stamping, push-out holes, wall, edge, plate and rim thickness

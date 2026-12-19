@@ -37,6 +37,7 @@ const SPEC = {
     { id: 'eyeStyle', type: 'select', label: 'Eye style', sub: 'eyesOn', options: [['solid', 'Solid'], ['outline', 'Outline and pupil'], ['lid', 'Lid line']] },
     { id: 'browsOn', type: 'check', label: 'Eyebrows' },
     { id: 'noseOn', type: 'check', label: 'Nose' },
+    { id: 'noseStyle', type: 'select', label: 'Nose style', sub: 'noseOn', options: [['wings', 'Nostril wings'], ['side', 'Bridge and wings'], ['base', 'Base line']] },
     { id: 'glasses', type: 'select', label: 'Glasses', options: [['auto', 'Auto'], ['on', 'Always'], ['off', 'Never']] },
     { id: 'glassesT', type: 'range', label: 'Glasses threshold', min: 0.15, max: 0.9, step: 0.01, fmt: pct, subIs: ['glasses', 'auto'], hint: 'Lower shows fainter frames.' },
     { id: 'glassesScale', type: 'range', label: 'Glasses size', min: 0.8, max: 1.3, step: 0.02, fmt: pct, subNot: ['glasses', 'off'] },
