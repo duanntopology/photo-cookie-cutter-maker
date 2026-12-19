@@ -19,9 +19,9 @@ const SPEC = {
   ],
   'c-size': [
     { id: 'size', type: 'range', label: 'Size, longest side', min: 40, max: 160, step: 1, fmt: mm },
-    { id: 'depth', type: 'range', label: 'Cutter depth', min: 8, max: 25, step: 0.5, fmt: mm, hint: 'Height of the cutting wall above the back plate.' },
-    { id: 'imprint', type: 'range', label: 'Imprint depth', min: 0.5, max: 6, step: 0.1, fmt: mm, hint: 'How deep the face lines press into the dough.' },
-    { id: 'dough', type: 'range', label: 'Dough thickness', min: 3, max: 12, step: 0.5, fmt: mm },
+    { id: 'depth', type: 'range', label: 'Cutter depth', min: 8, max: 25, step: 0.5, fmt: mm, hint: 'How tall the cutting wall stands above the back plate.' },
+    { id: 'dough', type: 'range', label: 'Cookie thickness', min: 3, max: 12, step: 0.5, fmt: mm, hint: 'How thick you roll the dough.' },
+    { id: 'imprint', type: 'range', label: 'Feature depth', min: 0.5, max: 8, step: 0.1, fmt: mm, hint: 'How deep the hair, eye, nose and mouth lines press into the cookie.' },
     { id: 'line', type: 'range', label: 'Line width', min: 0.6, max: 2.4, step: 0.1, fmt: mm },
   ],
   'c-outline': [
@@ -63,7 +63,8 @@ const BASE = { ...DEFAULTS, framing: 2.6 };
 const META0 = { name: '', version: 1, material: 'PETG', designer: '', printer: '' };
 
 // ---- state --------------------------------------------------------------------------------------
-const state = { p: { ...BASE }, meta: { ...META0 }, view: 'photo', source: null, faces: [], faceIndex: 0, an: null, result: null, photoName: '', photoNote: '' };
+const FOLDS = ['size', 'outline', 'details', 'body', 'file'];
+const state = { p: { ...BASE }, meta: { ...META0 }, open: {}, view: 'photo', source: null, faces: [], faceIndex: 0, an: null, result: null, photoName: '', photoNote: '' };
 
 function loadSaved(extra) {
   let saved = extra;
@@ -72,9 +73,10 @@ function loadSaved(extra) {
   for (const c of ALL) if (saved.p && typeof saved.p[c.id] === typeof BASE[c.id]) state.p[c.id] = saved.p[c.id];
   for (const key of Object.keys(META0)) if (saved.meta && saved.meta[key] !== undefined) state.meta[key] = saved.meta[key];
   if (saved.view === 'cookie' || saved.view === 'photo') state.view = saved.view;
+  if (saved.open && typeof saved.open === 'object') for (const f of FOLDS) state.open[f] = !!saved.open[f];
 }
 function save() {
-  try { localStorage.setItem(STORE, JSON.stringify({ p: state.p, meta: state.meta, view: state.view })); } catch (e) { /* storage unavailable */ }
+  try { localStorage.setItem(STORE, JSON.stringify({ p: state.p, meta: state.meta, view: state.view, open: state.open })); } catch (e) { /* storage unavailable */ }
 }
 
 // ---- controls -----------------------------------------------------------------------------------
@@ -120,7 +122,43 @@ function renderControls() {
   }
 }
 
+// One-line summary of each folded section, so the current choices show without opening it.
+function summaries() {
+  const p = state.p, n = v => `${+(+v).toFixed(1)} mm`;
+  $('s-size').textContent = `${Math.round(p.size)} mm cookie · features ${n(p.imprint)} deep`;
+  $('s-outline').textContent = [p.neck ? 'Head and shoulders' : 'Head only', p.hats ? 'with hat' : '', `smoothing ${n(p.smooth)}`].filter(Boolean).join(' · ');
+  const on = [p.hairOn && 'hairline', p.eyesOn && 'eyes', p.browsOn && 'eyebrows', p.noseOn && 'nose', p.mouthOn && 'mouth',
+    p.glasses === 'on' ? 'glasses' : p.glasses === 'auto' ? 'glasses if worn' : '', p.trace !== 'off' && 'photo trace'].filter(Boolean).join(', ');
+  $('s-details').textContent = on ? on[0].toUpperCase() + on.slice(1) : 'Outline only';
+  $('s-body').textContent = [p.mirror ? 'Mirrored for stamping' : 'Not mirrored', p.holes ? 'push-out holes' : 'solid back'].join(' · ');
+}
+
+// Side view: the cutter pressed down through the dough onto the bench, to scale.
+function drawSide() {
+  const p = state.p, W = 300, HT = 150, bench = 126, x0 = 72, x1 = 228;
+  const sc = 96 / (Math.max(p.depth, p.dough) + p.plate);
+  const wall = 5, top = bench - p.depth * sc, plateY = top - p.plate * sc, doughY = bench - p.dough * sc;
+  const ridgeTip = Math.min(bench, bench - (p.dough - p.imprint) * sc), rx = 138, rw = 12;
+  const mat = 'var(--accent)', f = v => v.toFixed(1), mm1 = v => `${+(+v).toFixed(1)} mm`;
+  const dim = (x, ya, yb, l1, l2, anchor) => { const tx = anchor === 'end' ? x - 6 : x + 6, ty = (ya + yb) / 2; return `<path class="dim" d="M${x - 3} ${f(ya)}h6M${x} ${f(ya)}V${f(yb)}M${x - 3} ${f(yb)}h6"/><text text-anchor="${anchor}"><tspan x="${tx}" y="${f(ty - 2)}">${l1}</tspan><tspan x="${tx}" y="${f(ty + 9)}">${l2}</tspan></text>`; };
+  $('side').innerHTML = `<svg viewBox="0 0 ${W} ${HT}" aria-hidden="true">
+    <path d="M10 ${bench}H${W - 10}" stroke="var(--muted)" stroke-width="2"/>
+    <path d="M${x0 + wall} ${bench}V${f(doughY)}H${rx}V${f(ridgeTip)}h${rw}V${f(doughY)}H${x1 - wall}V${bench}z" fill="var(--dough)" stroke="var(--dough-deep)" stroke-width="1"/>
+    <rect x="${x0 - 14}" y="${f(plateY)}" width="${x1 - x0 + 28}" height="${f(p.plate * sc)}" fill="${mat}"/>
+    <rect x="${x0}" y="${f(top)}" width="${wall}" height="${f(p.depth * sc)}" fill="${mat}"/>
+    <rect x="${x1 - wall}" y="${f(top)}" width="${wall}" height="${f(p.depth * sc)}" fill="${mat}"/>
+    <rect x="${rx}" y="${f(top)}" width="${rw}" height="${f(Math.max(0, ridgeTip - top))}" fill="${mat}"/>
+    ${dim(x0 - 22, top, bench, 'cutter', mm1(p.depth), 'end')}
+    ${dim(x1 + 22, doughY, bench, 'cookie', mm1(p.dough), 'start')}
+    ${dim(rx + rw + 10, doughY, ridgeTip, mm1(Math.min(p.imprint, p.dough)), 'deep', 'start')}
+  </svg>`;
+  const ridge = Math.min(p.depth, Math.max(1, p.depth - Math.max(0, p.dough - p.imprint)));
+  $('side-note').textContent = `Side view, pressed into the dough. The face lines stand ${mm1(ridge)} tall on a ${mm1(p.depth)} cutter and press ${mm1(Math.min(p.imprint, p.dough))} into a ${mm1(p.dough)} cookie.`;
+}
+
 function syncControls() {
+  summaries();
+  drawSide();
   for (const c of ALL) {
     const input = $(c.id), v = state.p[c.id];
     if (c.type === 'check') input.checked = !!v;
@@ -459,7 +497,7 @@ function fileStem() {
   const name = tidyName(state.meta.name || state.photoName || 'Face');
   return `${name}_cookie_cutter_${stamp()}_v${state.meta.version}`;
 }
-function showFilename() { $('filename').textContent = `Saves as ${fileStem()}.3mf`; }
+function showFilename() { $('filename').textContent = `Saves as ${fileStem()}.3mf`; $('s-file').textContent = `${fileStem()}.3mf`; }
 
 async function exportBlob() {
   if (state.result && !state.result.mesh) rebuild();
@@ -511,6 +549,11 @@ function themeColors() {
 function start(hot) {
   loadSaved(hot && hot.p ? hot : null);
   renderControls();
+  for (const f of FOLDS) {
+    const d = $(`g-${f}`);
+    d.open = !!state.open[f];
+    d.addEventListener('toggle', () => { state.open[f] = d.open; save(); });
+  }
   syncControls();
   view3d = new View3D($('three'));
   themeColors();

@@ -37,15 +37,28 @@
       </div>
       <div class="faces" id="faces" hidden></div>
       <div id="c-photo"></div>
+      <p class="fine">That is all it needs: add a photo, then Save 3MF. Open a section below to fine-tune it.</p>
     </section>
-    <section class="group"><h2>Size and depth</h2><div id="c-size"></div></section>
-    <section class="group"><h2>Outline</h2><div id="c-outline"></div></section>
-    <section class="group"><h2>Face details</h2><div id="c-details"></div></section>
-    <section class="group"><h2>Cutter body</h2><div id="c-body"></div>
-      <details class="adv"><summary>Wall and plate thickness</summary><div id="c-adv"></div></details>
-    </section>
-    <section class="group">
-      <h2>File</h2>
+    <details class="group fold" id="g-size">
+      <summary><span class="fold-title">Size and depth</span><span class="fold-sum" id="s-size"></span></summary>
+      <div class="fold-body"><div id="c-size"></div><div class="side" id="side" role="img" aria-label="Side view of the cutter pressed into the dough"></div><p class="fine" id="side-note"></p></div>
+    </details>
+    <details class="group fold" id="g-outline">
+      <summary><span class="fold-title">Outline</span><span class="fold-sum" id="s-outline"></span></summary>
+      <div class="fold-body"><div id="c-outline"></div></div>
+    </details>
+    <details class="group fold" id="g-details">
+      <summary><span class="fold-title">Face details</span><span class="fold-sum" id="s-details"></span></summary>
+      <div class="fold-body"><div id="c-details"></div></div>
+    </details>
+    <details class="group fold" id="g-body">
+      <summary><span class="fold-title">Cutter body</span><span class="fold-sum" id="s-body"></span></summary>
+      <div class="fold-body"><div id="c-body"></div>
+      <details class="adv"><summary>Wall and plate thickness</summary><div id="c-adv"></div></details></div>
+    </details>
+    <details class="group fold" id="g-file">
+      <summary><span class="fold-title">File name and details</span><span class="fold-sum" id="s-file"></span></summary>
+      <div class="fold-body">
       <div class="field"><label for="m-name">Name</label><input type="text" id="m-name" maxlength="40" placeholder="Sample"></div>
       <div class="field two">
         <div><label for="m-version">Version</label><input type="number" id="m-version" min="1" max="99" step="1" value="1"></div>
@@ -54,8 +67,9 @@
       <div class="field"><label for="m-designer">Made by</label><input type="text" id="m-designer" maxlength="60" placeholder="Your name, optional" autocomplete="name"></div>
       <div class="field"><label for="m-printer">Printer</label><input type="text" id="m-printer" maxlength="40" placeholder="e.g. Bambu Lab A1, optional"></div>
       <p class="fine" id="filename"></p>
-      <button class="btn link" id="reset" type="button">Reset all settings</button>
-    </section>
+      </div>
+    </details>
+    <div class="group"><button class="btn link" id="reset" type="button">Reset all settings</button></div>
   </aside>
 
   <div class="stage">

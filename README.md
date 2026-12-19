@@ -11,7 +11,9 @@ Everything runs in your browser. The photo is never uploaded.
 
 ## What you can adjust
 
-- Size, cutter depth, imprint depth, dough thickness, line width
+Add a photo and save: that is all it needs. Every setting sits in a fold-away section with a one-line summary.
+
+- Size, cutter depth, cookie thickness, feature depth (how deep the face lines press in), line width, with a live side view
 - Thresholds for the outline and the hair, plus outline smoothing
 - Each face detail on or off, eye, nose and mouth styles, feature size
 - Glasses: found automatically from the frame lines around the eyes (threshold), or forced on or off; size
