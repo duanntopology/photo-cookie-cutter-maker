@@ -1,0 +1,473 @@
+// Cutter engine: analysis fields + settings -> 2D shapes (mm) -> printable solid.
+// 2D booleans/offsets and the 3D union are done by Manifold (WASM), so the mesh is watertight.
+//
+// Print orientation: back plate on the bed (z = 0), cutting edge up. No overhangs.
+//   z 0 .. plate                      back plate (outline + flange), optional push-out holes
+//   z 0 .. plate + depth              cutting wall, inner face = cookie outline, thin at the tip
+//   z 0 .. plate + depth - setback    detail ridges (hairline, eyes, mouth ...), setback = dough - imprint
+
+import Module from '../vendor/manifold/manifold.js';
+import { blur, contours, polyArea, chaikin } from './contour.js';
+
+let wasm = null, CrossSection = null, Manifold = null;
+
+export async function initManifold() {
+  if (wasm) return;
+  wasm = await Module();
+  wasm.setup();
+  ({ CrossSection, Manifold } = wasm);
+}
+
+export const DEFAULTS = {
+  size: 90, depth: 14, imprint: 2.5, dough: 6, line: 1.0,
+  outlineT: 0.5, smooth: 1.5, neck: false, hats: false,
+  hairOn: true, hairT: 0.5,
+  eyesOn: true, eyeStyle: 'solid', browsOn: true, noseOn: true,
+  mouthOn: true, mouthStyle: 'line', featScale: 1.1,
+  glasses: 'auto', glassesT: 0.35, glassesScale: 1,
+  trace: 'off', traceT: 0.2,
+  mirror: true, holes: true,
+  plate: 1.6, flange: 4, wall: 1.6, edge: 0.8,
+};
+
+// MediaPipe face-mesh landmark indices ("R" = subject's right = image left)
+const R_UP = [33, 246, 161, 160, 159, 158, 157, 173, 133];
+const R_LO = [33, 7, 163, 144, 145, 153, 154, 155, 133];
+const L_UP = [263, 466, 388, 387, 386, 385, 384, 398, 362];
+const L_LO = [263, 249, 390, 373, 374, 380, 381, 382, 362];
+const R_IRIS = [468, 469, 470, 471, 472], L_IRIS = [473, 474, 475, 476, 477];
+const R_BROW_UP = [70, 63, 105, 66, 107], R_BROW_LO = [46, 53, 52, 65, 55];
+const L_BROW_UP = [300, 293, 334, 296, 336], L_BROW_LO = [276, 283, 282, 295, 285];
+const NOSE_BASE = [64, 98, 97, 2, 326, 327, 294];
+const LIP_UP_OUT = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291];
+const LIP_LO_OUT = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291];
+const LIP_UP_IN = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308];
+const LIP_LO_IN = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308];
+const OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
+  152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109];
+const JAW = [288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58];
+const HAIR = 1, BODY = 2, FACE = 3, CLOTHES = 4, OTHER = 5;
+
+// ---- WASM object bookkeeping: everything made during a build is freed at its end ------------
+let scope = null;
+const k = o => { scope.push(o); return o; };
+const evenOdd = polys => k(CrossSection.evenOdd(polys));
+const positive = polys => k(new CrossSection(polys));
+const empty = () => k(new CrossSection([]));
+const off = (cs, d) => (Math.abs(d) < 1e-6 ? cs : k(cs.offset(d, 'Round', 2, { minAngle: 18, minEdgeLength: 0.35 })));
+const un = (a, b) => k(a.add(b));
+const sub = (a, b) => k(a.subtract(b));
+const inter = (a, b) => k(a.intersect(b));
+const open = (cs, r) => off(off(cs, -r), r);
+const close = (cs, r) => off(off(cs, r), -r);
+const simp = (cs, t) => k(cs.simplify(t));
+// marching-squares loops -> shape; simplified at once, since offsets cost per vertex
+const fromLoops = (loops, map, tol = 0.04) => simp(evenOdd(loops.map(l => l.map(map))), tol);
+
+function unionAll(list) {
+  const l = list.filter(c => c && !c.isEmpty());
+  if (!l.length) return empty();
+  if (l.length === 1) return l[0];
+  return k(CrossSection.union(l));
+}
+
+function largestOuter(cs) {
+  const polys = cs.toPolygons();
+  let best = null, bestA = 0;
+  for (const p of polys) { const a = Math.abs(polyArea(p)); if (a > bestA) { bestA = a; best = p; } }
+  return best ? evenOdd([best]) : empty();
+}
+
+function dropSmall(cs, minArea) {
+  if (cs.isEmpty()) return cs;
+  const parts = cs.decompose().map(k).filter(c => c.area() >= minArea);
+  return unionAll(parts);
+}
+
+// Thick polyline as one shape: a quad per segment + a disc per vertex, unioned on construction.
+function stroke(pts, width) {
+  const r = width / 2, polys = [], N = 12;
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = pts[i];
+    const c = [];
+    for (let j = 0; j < N; j++) { const a = (j / N) * 2 * Math.PI; c.push([x + r * Math.cos(a), y + r * Math.sin(a)]); }
+    polys.push(c);
+    if (i + 1 < pts.length) {
+      const [x2, y2] = pts[i + 1];
+      const dx = x2 - x, dy = y2 - y, L = Math.hypot(dx, dy);
+      if (L < 1e-6) continue;
+      const nx = (-dy / L) * r, ny = (dx / L) * r;
+      polys.push([[x + nx, y + ny], [x - nx, y - ny], [x2 - nx, y2 - ny], [x2 + nx, y2 + ny]]);
+    }
+  }
+  return positive(polys);
+}
+
+function scaleAbout(pts, s) {
+  if (s === 1) return pts;
+  let cx = 0, cy = 0;
+  for (const [x, y] of pts) { cx += x; cy += y; }
+  cx /= pts.length; cy /= pts.length;
+  return pts.map(([x, y]) => [cx + (x - cx) * s, cy + (y - cy) * s]);
+}
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+// ---- glasses --------------------------------------------------------------------------------
+// Frames show up as dark lines around the eyes. Two identical lens shapes (superellipses: round
+// through to boxy) are fitted to the "darker than surroundings" field, one per eye, sharing size
+// and shape. `ev` is how much of the lower rim and sides is backed by a dark line in the photo
+// (0..1): the top rim is left out of it because eyebrows sit there on every face.
+const GL_N = [2, 2.6, 3.5, 5], GL_M = 48, GL_CAP = 0.15;
+const GL_SHAPES = GL_N.map(n => {
+  const xs = new Float32Array(GL_M), ys = new Float32Array(GL_M), px = new Float32Array(GL_M), py = new Float32Array(GL_M);
+  const wt = new Float32Array(GL_M), lower = new Uint8Array(GL_M);
+  for (let i = 0; i < GL_M; i++) {
+    const t = ((i + 0.5) / GL_M) * 2 * Math.PI, cs = Math.cos(t), sn = Math.sin(t);
+    xs[i] = Math.sign(cs) * Math.abs(cs) ** (2 / n); ys[i] = Math.sign(sn) * Math.abs(sn) ** (2 / n);
+    px[i] = Math.sign(xs[i]) * Math.abs(xs[i]) ** (n - 1); py[i] = Math.sign(ys[i]) * Math.abs(ys[i]) ** (n - 1);   // outward normal, before scaling
+    lower[i] = ys[i] > -0.35 ? 1 : 0; wt[i] = lower[i] ? 1 : 0.25;
+  }
+  return { n, xs, ys, px, py, wt, lower };
+});
+const GL_DEFAULT = { A: 0.95, B: 0.62, CX: 0.08, CY: 0.1, si: 1 };
+
+function fitGlasses(an, g) {
+  const { gw, gh, pts } = an;
+  const px = i => [pts[i][0] * gw, pts[i][1] * gh];
+  // eyes[0] is on the image left (outer corner 33, inner 133), eyes[1] on the right (263, 362)
+  const eyes = [[33, 133, 127], [263, 362, 356]].map(([o, i, side]) => { const O = px(o), I = px(i); return { c: [(O[0] + I[0]) / 2, (O[1] + I[1]) / 2], ew: dist(O, I), side: px(side) }; });
+  const L = dist(eyes[0].c, eyes[1].c), ewm = (eyes[0].ew + eyes[1].ew) / 2;
+  if (L < 10 || ewm < 6) return null;
+  const X = [(eyes[1].c[0] - eyes[0].c[0]) / L, (eyes[1].c[1] - eyes[0].c[1]) / L], Y = [-X[1], X[0]];
+  // how far the frame may reach sideways: a little past the edge of the face
+  for (const E of eyes) E.reach = 1.1 * Math.abs((E.side[0] - E.c[0]) * X[0] + (E.side[1] - E.c[1]) * X[1]);
+  const d = Math.max(2.5, 0.16 * ewm);            // a rim is darker than the skin this far to either side of it
+  const at = (x, y) => { const xi = x | 0, yi = y | 0; return xi >= 0 && yi >= 0 && xi < gw && yi < gh ? g[yi * gw + xi] : -1; };
+
+  const score = (A, B, CX, CY, si) => {
+    const { xs, ys, px: nxs, py: nys, wt, lower } = GL_SHAPES[si];
+    let fit = 0, fw = 0, ev = 0, en = 0;
+    for (let e = 0; e < 2; e++) {
+      const E = eyes[e], o = e ? 1 : -1, a = A * E.ew, b = B * ewm;
+      const cx = E.c[0] + o * CX * E.ew * X[0] + CY * ewm * Y[0], cy = E.c[1] + o * CX * E.ew * X[1] + CY * ewm * Y[1];
+      for (let i = 0; i < GL_M; i++) {
+        let nx = nxs[i] / a, ny = nys[i] / b;
+        const nl = Math.hypot(nx, ny) || 1; nx = (o * nx) / nl; ny /= nl;
+        const x = cx + o * a * xs[i] * X[0] + b * ys[i] * Y[0], y = cy + o * a * xs[i] * X[1] + b * ys[i] * Y[1];
+        const ox = (nx * X[0] + ny * Y[0]) * d, oy = (nx * X[1] + ny * Y[1]) * d;
+        const rim = at(x, y), a1 = at(x + ox, y + oy), a2 = at(x - ox, y - oy);
+        let v = 0;
+        if (rim >= 0 && a1 >= 0 && a2 >= 0) { const side = Math.min(a1, a2); v = (side - rim) / (side + 0.1) / GL_CAP; v = v < 0 ? 0 : v > 1 ? 1 : v; }
+        fit += wt[i] * v; fw += wt[i];
+        if (lower[i]) { ev += v; en++; }
+      }
+    }
+    return { fit: fit / fw, ev: ev / en };
+  };
+  // plausible spectacles only: clear of the lashes and lid creases, inside the face, room for a bridge
+  const ok = (A, B, CX, CY) => CY + B >= 0.45 && B - CY >= 0.35 && A - CX >= 0.68 && A + CX >= 0.8 && B <= 1.05 * A
+    && (A + CX) * eyes[0].ew <= eyes[0].reach && (A + CX) * eyes[1].ew <= eyes[1].reach
+    && L - (A - CX) * (eyes[0].ew + eyes[1].ew) >= 0.15 * ewm;
+  let best = { fit: -1 };
+  for (let si = 0; si < GL_SHAPES.length; si++) {
+    for (let A = 0.7; A <= 1.301; A += 0.05) for (let B = 0.4; B <= 1.001; B += 0.05)
+      for (let CX = -0.1; CX <= 0.351; CX += 0.075) for (let CY = -0.1; CY <= 0.351; CY += 0.075) {
+        if (!ok(A, B, CX, CY)) continue;
+        const s = score(A, B, CX, CY, si);
+        if (s.fit > best.fit) best = { ...s, A, B, CX, CY, si };
+      }
+  }
+  const found = best.fit >= 0;                   // a turned head can leave no plausible fit: fall back to a stock pair
+  if (!found) best = { ...GL_DEFAULT, fit: 0, ev: 0 };
+  for (const h of found ? [0.025, 0.0125] : []) {              // refine around the best grid point
+    const b0 = best;
+    for (const dA of [-h, 0, h]) for (const dB of [-h, 0, h]) for (const dX of [-h, 0, h]) for (const dY of [-h, 0, h]) {
+      const A = b0.A + dA, B = b0.B + dB, CX = b0.CX + dX, CY = b0.CY + dY;
+      if (!ok(A, B, CX, CY)) continue;
+      const s = score(A, B, CX, CY, b0.si);
+      if (s.fit > best.fit) best = { ...s, A, B, CX, CY, si: b0.si };
+    }
+  }
+  // shape in crop-normalised coordinates, for a given size factor
+  const shape = (scale, useDefault) => {
+    const q = useDefault ? GL_DEFAULT : best, n = GL_N[q.si], N = 72, yb = -0.3;
+    const xin = (1 - Math.abs(yb) ** n) ** (1 / n);
+    const lenses = [], inner = [], outer = [];
+    for (let e = 0; e < 2; e++) {
+      const E = eyes[e], o = e ? 1 : -1, a = q.A * E.ew * scale, b = q.B * ewm * scale;
+      const cx = E.c[0] + o * q.CX * E.ew * X[0] + q.CY * ewm * Y[0], cy = E.c[1] + o * q.CX * E.ew * X[1] + q.CY * ewm * Y[1];
+      const at = (lx, ly) => [(cx + o * a * lx * X[0] + b * ly * Y[0]) / gw, (cy + o * a * lx * X[1] + b * ly * Y[1]) / gh];
+      const poly = [];
+      for (let i = 0; i < N; i++) {
+        const t = (i / N) * 2 * Math.PI, cs = Math.cos(t), sn = Math.sin(t);
+        poly.push(at(Math.sign(cs) * Math.abs(cs) ** (2 / n), Math.sign(sn) * Math.abs(sn) ** (2 / n)));
+      }
+      lenses.push(poly); inner.push(at(-xin, yb)); outer.push(at(xin, yb));
+    }
+    const lift = (0.1 * ewm) / gw;
+    const mid = [(inner[0][0] + inner[1][0]) / 2 - lift * Y[0], (inner[0][1] + inner[1][1]) / 2 - lift * Y[1]];
+    return { lenses, bridge: [inner[0], mid, inner[1]], arms: [[outer[0], pts[127]], [outer[1], pts[356]]] };
+  };
+  return { ev: best.ev, fit: best.fit, best, shape };
+}
+
+// ---- cached, settings-independent fields ----------------------------------------------------
+function prep(an) {
+  if (an._prep) return an._prep;
+  const { fields, fw, fh } = an;
+  const b = f => blur(f, fw, fh, 1.0);
+  const c = { hair: b(fields[HAIR]), face: b(fields[FACE]), other: b(fields[OTHER]) };
+  const body = new Float32Array(fw * fh);
+  for (let i = 0; i < body.length; i++) body[i] = fields[BODY][i] + fields[CLOTHES][i];
+  c.body = b(body);
+  // "darker than its surroundings" field for tracing photo detail
+  let faceW = 0.3;
+  if (an.pts) faceW = Math.max(0.1, dist(an.pts[234], an.pts[454]));
+  const small = blur(an.gray, an.gw, an.gh, 0.9);
+  const large = blur(an.gray, an.gw, an.gh, Math.max(3, faceW * an.gw * 0.11));
+  const dog = new Float32Array(small.length);
+  for (let i = 0; i < dog.length; i++) dog[i] = (large[i] - small[i]) / (large[i] + 0.12);
+  c.dog = dog;
+  c.glasses = an.pts ? fitGlasses(an, small) : null;
+  an._prep = c;
+  return c;
+}
+
+// ---- the build ------------------------------------------------------------------------------
+// Returns { outline, details, hair (polygons in mm), toU(x,y), stats, mesh?, warnings }
+export function build(an, p, wantMesh = true) {
+  scope = [];
+  try {
+    return run(an, p, wantMesh);
+  } finally {
+    for (const o of scope) { try { o.delete(); } catch (e) { /* already freed */ } }
+    scope = null;
+  }
+}
+
+function run(an, p, wantMesh) {
+  const c = prep(an);
+  const { fw, fh } = an;
+  const warnings = [];
+  const sx = p.mirror ? -1 : 1;
+
+  const head = new Float32Array(fw * fh);
+  for (let i = 0; i < head.length; i++) {
+    let v = an.hasFace ? c.hair[i] + c.face[i] : c.hair[i] + c.face[i] + c.body[i] + c.other[i];
+    if (an.hasFace && p.hats) v += c.other[i];
+    if (an.hasFace && p.neck) v += c.body[i];
+    head[i] = v;
+  }
+  const headLoops = contours(head, fw, fh, p.outlineT);
+  const hairLoops = contours(c.hair, fw, fh, p.hairT);
+  let _h05 = null;
+  const hairLoops05 = () => _h05 || (_h05 = contours(c.hair, fw, fh, 0.5));
+
+  const silhouette = (map, smooth) => {
+    let s = fromLoops(headLoops, map);
+    if (an.hasFace && !p.neck) {
+      // cut neck skin below the jaw line, but keep hair that hangs past it
+      const faceH = dist(an.pts[10], an.pts[152]);
+      const m = 0.02 * faceH;
+      const arc = JAW.map(i => [an.pts[i][0], an.pts[i][1] + m]);
+      const yL = arc[arc.length - 1][1], yR = arc[0][1];
+      const below = evenOdd([[...arc, [-5, yL], [-5, 6], [6, 6], [6, yR]].map(map)]);
+      const hair = fromLoops(p.hairT <= 0.5 ? hairLoops : hairLoops05(), map);
+      s = sub(s, sub(below, hair));
+      s = un(s, evenOdd([OVAL.map(i => map(an.pts[i]))]));
+    }
+    s = largestOuter(s);
+    if (smooth > 0.01) s = off(off(off(s, smooth), -2 * smooth), smooth);
+    return simp(largestOuter(s), 0.03);
+  };
+  const mk = (K, cx, cy) => ([ux, uy]) => [sx * (ux - cx) * K, -(uy - cy) * K];
+
+  // pass 1: find the scale; pass 2: smooth in real millimetres, then centre and trim the size
+  const s0 = silhouette(mk(100, 0.5, 0.5), 0);
+  if (s0.isEmpty()) return { empty: true, warnings: ['Nothing was recognised in this photo. Try another photo or lower the outline threshold.'] };
+  const b0 = s0.bounds();
+  const K1 = (p.size / Math.max(b0.max[0] - b0.min[0], b0.max[1] - b0.min[1])) * 100;
+  const s1 = silhouette(mk(K1, 0.5, 0.5), p.smooth);
+  if (s1.isEmpty()) return { empty: true, warnings: ['The outline vanished after smoothing. Lower "Outline smoothing".'] };
+  const b1 = s1.bounds();
+  const bx = (b1.min[0] + b1.max[0]) / 2, by = (b1.min[1] + b1.max[1]) / 2;
+  const f = p.size / Math.max(b1.max[0] - b1.min[0], b1.max[1] - b1.min[1]);
+  const K = K1 * f, cxu = 0.5 + (sx * bx) / K1, cyu = 0.5 - by / K1;
+  const map = mk(K, cxu, cyu);
+  const S = k(k(s1.translate(-bx, -by)).scale(f));
+  const toU = (x, y) => [cxu + (sx * x) / K, cyu - y / K];
+  const P = i => map(an.pts[i]);
+  const w = p.line;
+
+  const parts = [];
+  let hairShape = empty(), faceRegion = S;
+
+  // ---- hair + hairline ----
+  {
+    let hair = inter(fromLoops(hairLoops, map), S);
+    hair = dropSmall(close(open(hair, 0.6), 0.6), 8);
+    hairShape = hair;
+    faceRegion = open(sub(S, hair), 1.2);
+    if (p.hairOn && !hair.isEmpty() && !faceRegion.isEmpty()) {
+      const band = inter(inter(off(hair, w / 2), off(faceRegion, w / 2)), S);
+      parts.push(dropSmall(band, w * 5));
+    }
+  }
+
+  // ---- glasses ----
+  let glassesShape = null;
+  const gl = c.glasses;
+  const glassesInfo = gl ? { ev: gl.ev, shown: false } : null;
+  if (an.hasFace && gl && p.glasses !== 'off' && (p.glasses === 'on' || gl.ev >= p.glassesT)) {
+    const g = gl.shape(p.glassesScale, p.glasses === 'on' && gl.ev < 0.3);
+    const lens = g.lenses.map(l => evenOdd([l.map(map)]));
+    const bits = lens.map(l => sub(off(l, w / 2), off(l, -w / 2)));
+    bits.push(stroke(chaikin(g.bridge.map(map), 2), w));
+    const clear = sub(off(faceRegion, w / 2), unionAll(lens));
+    for (const arm of g.arms) bits.push(inter(stroke(arm.map(map), w), clear));
+    glassesShape = unionAll(bits);
+    glassesInfo.shown = true;
+  }
+
+  // ---- landmark features ----
+  let featureZone = empty();
+  const featStart = parts.length;
+  if (an.hasFace) {
+    const fs = p.featScale;
+    const eyes = [[R_UP, R_LO, R_IRIS], [L_UP, L_LO, L_IRIS]];
+    const zone = [];
+    for (const [UP, LO, IR] of eyes) {
+      const poly = scaleAbout([...UP.map(P), ...LO.slice(1, -1).reverse().map(P)], fs);
+      const eye = evenOdd([poly]);
+      zone.push(off(eye, 2.2));
+      if (!p.eyesOn) continue;
+      const eb = eye.bounds(), eh = eb.max[1] - eb.min[1];
+      if (p.eyeStyle === 'solid') {
+        parts.push(off(eye, Math.max(0.25, (1.9 - eh) / 2)));
+      } else if (p.eyeStyle === 'outline') {
+        parts.push(sub(off(eye, w), eye));
+        const ic = P(IR[0]);
+        const ir = Math.max(0.7, 0.55 * fs * (IR.slice(1).reduce((a, i) => a + dist(P(i), ic), 0) / 4));
+        parts.push(inter(stroke([ic], 2 * ir), off(eye, 0.2)));
+      } else {
+        parts.push(stroke(chaikin(scaleAbout(UP.map(P), fs), 2), w));
+      }
+    }
+    for (const [UP, LO] of [[R_BROW_UP, R_BROW_LO], [L_BROW_UP, L_BROW_LO]]) {
+      const mid = scaleAbout(UP.map((u, i) => { const a = P(u), b = P(LO[i]); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }), fs);
+      const br = stroke(chaikin(mid, 2), w);
+      zone.push(off(br, 1.2));
+      if (p.browsOn) parts.push(br);
+    }
+    {
+      const nose = stroke(chaikin(scaleAbout(NOSE_BASE.map(P), fs), 2), w);
+      zone.push(off(nose, 1.5));
+      if (p.noseOn) parts.push(nose);
+    }
+    {
+      const outer = scaleAbout([...LIP_UP_OUT.map(P), ...LIP_LO_OUT.slice(1, -1).reverse().map(P)], fs);
+      const outerCS = evenOdd([outer]);
+      zone.push(off(outerCS, 1.8));
+      if (p.mouthOn) {
+        const gap = dist(P(13), P(14)) / Math.max(1e-6, dist(P(78), P(308)));
+        const inner = evenOdd([scaleAbout([...LIP_UP_IN.map(P), ...LIP_LO_IN.slice(1, -1).reverse().map(P)], fs)]);
+        const lipLine = () => {
+          if (gap > 0.12) return sub(off(inner, w / 2), off(inner, -w / 2));   // open mouth: draw the opening
+          const mid = LIP_UP_IN.map((u, i) => { const a = P(u), b = P(LIP_LO_IN[i]); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; });
+          return stroke(chaikin(scaleAbout(mid, fs), 2), w);
+        };
+        if (p.mouthStyle === 'solid') parts.push(outerCS);
+        else if (p.mouthStyle === 'lips') { parts.push(sub(off(outerCS, w / 2), off(outerCS, -w / 2))); parts.push(lipLine()); }
+        else parts.push(lipLine());
+      }
+    }
+    featureZone = unionAll(zone);
+  }
+  if (glassesShape) {
+    // keep eyes and brows from fusing with the rims: cut them back where a rim crosses
+    let feat = unionAll(parts.splice(featStart));
+    if (!feat.isEmpty()) feat = dropSmall(sub(feat, off(glassesShape, 0.7)), 1.2);
+    parts.push(feat, glassesShape);
+  }
+
+  // ---- traced photo detail (threshold) ----
+  if (p.trace !== 'off') {
+    let region;
+    if (p.trace === 'features' && an.hasFace) region = featureZone;
+    else region = off(an.hasFace ? faceRegion : S, -(p.wall * 0 + 2.0));
+    let tr = fromLoops(contours(c.dog, an.gw, an.gh, p.traceT), map, 0.03);
+    tr = inter(tr, region);
+    tr = off(off(tr, -0.2), 0.35);
+    parts.push(dropSmall(tr, 1.2));
+  }
+
+  let D = inter(unionAll(parts), S);
+  if (!D.isEmpty()) D = simp(close(D, 0.3), 0.03);
+
+  const sb = S.bounds();
+  const out = {
+    outline: S.toPolygons(), details: D.toPolygons(), hair: hairShape.toPolygons(),
+    toU, warnings, glasses: glassesInfo,
+    stats: { w: sb.max[0] - sb.min[0], h: sb.max[1] - sb.min[1] },
+  };
+  if (!wantMesh) return out;
+
+  // ---- solid ----
+  const tb = p.plate, H = p.depth;
+  const setback = Math.max(0, p.dough - p.imprint);
+  const ridge = Math.min(H, Math.max(1, H - setback));
+  if (p.imprint > p.dough) warnings.push('Imprint is deeper than the dough: the details will cut right through.');
+  if (H < p.dough + 2) warnings.push('Cutter depth is close to the dough thickness: the back plate may squash the cookie.');
+  const edge = Math.min(p.edge, p.wall);
+  const tip = Math.min(3, H * 0.3);
+  const plate2 = off(S, p.wall + p.flange);
+  let plate = plate2;
+  let holes = 0;
+  if (p.holes) {
+    const r = 3.5, pitch = 2 * r + 5.5;
+    const allowed = sub(off(S, -(r + 1.6)), off(D, r + 1.0));
+    if (!allowed.isEmpty()) {
+      const cand = [];
+      for (let j = 0, y = sb.min[1]; y <= sb.max[1]; y += pitch * 0.866, j++) {
+        for (let x = sb.min[0] + (j % 2 ? pitch / 2 : 0); x <= sb.max[0]; x += pitch) cand.push([x, y]);
+      }
+      const wn = allowed.windingNumber(cand);
+      const circles = [];
+      cand.forEach(([x, y], i) => {
+        if (!wn[i]) return;
+        const cpoly = [];
+        for (let a = 0; a < 28; a++) cpoly.push([x + r * Math.cos((a / 28) * 2 * Math.PI), y + r * Math.sin((a / 28) * 2 * Math.PI)]);
+        circles.push(cpoly);
+      });
+      holes = circles.length;
+      if (holes) plate = sub(plate2, positive(circles));
+    }
+  }
+  const solids = [k(plate.extrude(tb))];
+  const thick = sub(off(S, p.wall), S);
+  if (edge < p.wall - 1e-6) {
+    solids.push(k(thick.extrude(tb + H - tip)));
+    solids.push(k(sub(off(S, edge), S).extrude(tb + H)));
+  } else {
+    solids.push(k(thick.extrude(tb + H)));
+  }
+  if (!D.isEmpty()) solids.push(k(D.extrude(tb + ridge)));
+  const solid = k(Manifold.union(solids));
+  const mesh = solid.getMesh();
+  const np = mesh.numProp;
+  let positions;
+  if (np === 3) positions = Float32Array.from(mesh.vertProperties);
+  else {
+    const nv = mesh.vertProperties.length / np;
+    positions = new Float32Array(nv * 3);
+    for (let i = 0; i < nv; i++) for (let j = 0; j < 3; j++) positions[3 * i + j] = mesh.vertProperties[np * i + j];
+  }
+  const bb = solid.boundingBox();
+  out.mesh = { positions, indices: Uint32Array.from(mesh.triVerts) };
+  Object.assign(out.stats, {
+    fullW: bb.max[0] - bb.min[0], fullH: bb.max[1] - bb.min[1], height: bb.max[2] - bb.min[2],
+    volume: solid.volume(), tris: mesh.triVerts.length / 3, ridge, setback, holes, pieces: solid.decompose().map(k).length,
+  });
+  return out;
+}

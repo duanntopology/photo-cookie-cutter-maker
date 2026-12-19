@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo cookie cutter maker</title>
+<meta name="claude:search" content="A tool that turns a portrait photo into a 3D-printable cookie cutter. Drop in a photo, or take one with the camera, adjust the size, cutter depth, imprint depth and the detection thresholds for the outline, hairline, eyes, eyebrows, nose and mouth, check the cookie preview and the 3D model, then save a 3MF file for a Bambu Lab or other printer. The photo is processed in the browser and is never uploaded. Also called a face cookie cutter generator or custom cookie stamp maker.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js"}}</script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3c6 0 10 4.2 10 10.5 0 3.2-1.2 5.6-2.4 7.6C22 23.800 21 29 16 29s-6-5.200-7.600-7.900C7.200 19.100 6 16.700 6 13.500 6 7.200 10 3 16 3z" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M11.500 14.500h2M18.500 14.500h2M12.500 20c2 1.600 5 1.600 7 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <h1>Photo cookie cutter maker</h1>
+  </div>
+  <p class="status" id="status" role="status" aria-live="polite">Starting…</p>
+  <div class="bar-actions">
+    <button class="btn ghost" id="camera" type="button">Take photo</button>
+    <input type="file" id="capture-file" accept="image/*" capture="user" class="visually-hidden" tabindex="-1" aria-hidden="true">
+    <label class="btn ghost" for="file">Choose photo</label>
+    <input type="file" id="file" accept="image/*" class="visually-hidden">
+    <button class="btn primary" id="export" type="button" disabled>Save 3MF</button>
+  </div>
+</header>
+
+<main class="work">
+  <aside class="rail" id="rail" aria-label="Cutter settings">
+    <section class="group" id="g-photo">
+      <h2>Photo</h2>
+      <div class="drop" id="drop">
+        <p><strong>Drop a portrait here</strong>, use Choose photo, or Take photo with this device's camera. One clear, front-facing face on a plain background works best.</p>
+        <p class="fine">The photo stays in this browser. Nothing is uploaded.</p>
+      </div>
+      <div class="faces" id="faces" hidden></div>
+      <div id="c-photo"></div>
+    </section>
+    <section class="group"><h2>Size and depth</h2><div id="c-size"></div></section>
+    <section class="group"><h2>Outline</h2><div id="c-outline"></div></section>
+    <section class="group"><h2>Face details</h2><div id="c-details"></div></section>
+    <section class="group"><h2>Cutter body</h2><div id="c-body"></div>
+      <details class="adv"><summary>Wall and plate thickness</summary><div id="c-adv"></div></details>
+    </section>
+    <section class="group">
+      <h2>File</h2>
+      <div class="field"><label for="m-name">Name</label><input type="text" id="m-name" maxlength="40" placeholder="Sample"></div>
+      <div class="field two">
+        <div><label for="m-version">Version</label><input type="number" id="m-version" min="1" max="99" step="1" value="1"></div>
+        <div><label for="m-material">Material</label><input type="text" id="m-material" maxlength="30" value="PETG"></div>
+      </div>
+      <div class="field"><label for="m-designer">Made by</label><input type="text" id="m-designer" maxlength="60" placeholder="Your name, optional" autocomplete="name"></div>
+      <div class="field"><label for="m-printer">Printer</label><input type="text" id="m-printer" maxlength="40" placeholder="e.g. Bambu Lab A1, optional"></div>
+      <p class="fine" id="filename"></p>
+      <button class="btn link" id="reset" type="button">Reset all settings</button>
+    </section>
+  </aside>
+
+  <div class="stage">
+    <div class="panes">
+      <section class="pane" aria-label="Photo and cookie preview">
+        <div class="pane-head">
+          <h2>Cookie</h2>
+          <div class="seg" role="group" aria-label="Preview style">
+            <button type="button" id="v-photo" aria-pressed="true">On photo</button>
+            <button type="button" id="v-cookie" aria-pressed="false">Baked</button>
+          </div>
+        </div>
+        <div class="canvas-wrap"><canvas id="flat" width="900" height="900" aria-label="Cookie outline and imprint lines over the photo"></canvas></div>
+        <p class="fine" id="photo-note"></p>
+      </section>
+      <section class="pane" aria-label="3D cutter preview">
+        <div class="pane-head">
+          <h2>Cutter</h2>
+          <button type="button" class="btn link" id="refit">Reset view</button>
+        </div>
+        <div class="canvas-wrap"><div id="three" aria-label="3D model of the cutter, cutting edge up as printed"></div></div>
+        <p class="fine">Shown as it prints: back plate on the bed, cutting edge up. Drag to turn, scroll to zoom.</p>
+      </section>
+    </div>
+
+    <dl class="stats" id="stats" aria-label="Cutter dimensions"></dl>
+    <ul class="warnings" id="warnings" hidden></ul>
+
+    <section class="notes">
+      <h2>Printing and using it</h2>
+      <ol>
+        <li>Open the 3MF in Bambu Studio. It lies flat already: plate down, no supports.</li>
+        <li>0.4 mm nozzle, 0.2 mm layers, 2 walls. The cutting edge is two walls wide.</li>
+        <li>Roll the dough to the thickness set here, chill it, flour the cutter, press until the edge meets the bench.</li>
+        <li>Printed plastic is hard to sanitise: hand-wash cool, or lay cling film over the dough first.</li>
+      </ol>
+    </section>
+  </div>
+</main>
+
+<dialog id="cam" aria-labelledby="cam-title">
+  <h2 id="cam-title">Take a photo</h2>
+  <div class="cam-view">
+    <video id="cam-video" playsinline muted></video>
+    <div class="cam-count" id="cam-count" hidden></div>
+  </div>
+  <p class="fine" id="cam-msg" role="status"></p>
+  <div class="cam-actions">
+    <div class="check"><input type="checkbox" id="cam-timer"><label for="cam-timer">3 second timer</label></div>
+    <button class="btn ghost" id="cam-switch" type="button" hidden>Switch camera</button>
+    <button class="btn ghost" id="cam-cancel" type="button">Cancel</button>
+    <button class="btn primary" id="cam-shoot" type="button" disabled>Take photo</button>
+  </div>
+</dialog>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
