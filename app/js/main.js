@@ -8,7 +8,7 @@ import { View3D } from './view3d.js';
 
 const $ = id => document.getElementById(id);
 const STORE = 'photo-cookie-cutter-maker:v1';
-const SAMPLE = { url: 'samples/astronaut.png', name: 'Sample', note: 'Sample photo: NASA portrait of astronaut Eileen Collins (public domain). Drop in your own to replace it.' };
+const SAMPLE = { url: 'samples/ginsburg.jpg', name: 'Sample', note: 'Sample photo: Ruth Bader Ginsburg, 2016 portrait by Steve Petteway, Supreme Court of the United States (public domain). Drop in your own to replace it.' };
 
 // ---- settings spec (ids are stable: they are also the keys in saved settings) -----------------
 const mm = v => `${(+v).toFixed(v % 1 ? 1 : 0)} mm`;

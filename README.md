@@ -72,4 +72,6 @@ web host can serve it.
 - `app/models` - `face_landmarker.task` and `selfie_multiclass_256x256.tflite` from Google MediaPipe, Apache-2.0
 - Pet outline model `interactive_segmentation.task` (MediaPipe Magic Touch v2, Apache-2.0), loaded at run time from
   `storage.googleapis.com/mediapipe-models`; a copy at `app/models/interactive_segmentation.task` is used instead if present
-- `app/samples/astronaut.png` - NASA portrait of astronaut Eileen Collins, public domain
+- `app/samples/ginsburg.jpg` - the photo the app opens with: Ruth Bader Ginsburg, 2016 portrait by Steve Petteway, Supreme Court of the
+  United States, public domain (from Wikimedia Commons, resized)
+- `app/samples/astronaut.png` - NASA portrait of astronaut Eileen Collins, public domain (earlier sample, no longer loaded)
