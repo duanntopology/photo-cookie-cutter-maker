@@ -1,6 +1,7 @@
 // Page glue: photo in -> analysis -> live rebuild on every setting change -> previews -> 3MF out.
 
 import { loadModels, findFaces, analyze } from './detect.js';
+import { findPet, petFrame, analyzePet, petModelLoaded, snapDot, onPet } from './pet.js';
 import { initManifold, build, DEFAULTS } from './cutter.js';
 import { make3mf } from './threemf.js';
 import { View3D } from './view3d.js';
@@ -15,7 +16,8 @@ const mm2 = v => `${(+v).toFixed(2)} mm`;
 const pct = v => `${Math.round(v * 100)} %`;
 const SPEC = {
   'c-photo': [
-    { id: 'framing', type: 'range', label: 'Framing around the face', min: 1.8, max: 4.2, step: 0.1, fmt: v => `${(+v).toFixed(1)} ×`, hint: 'Widen it if long hair or a hat is cut off.', reanalyze: true },
+    { id: 'framing', type: 'range', label: 'Framing around the face', min: 1.8, max: 4.2, step: 0.1, fmt: v => `${(+v).toFixed(1)} ×`, hint: 'Widen it if long hair or a hat is cut off.', petHint: 'Widen it if the ears are cut off.', reanalyze: true },
+    { id: 'petWhole', type: 'check', label: 'Whole pet, not just the head', who: 'pet', reanalyze: true },
   ],
   'c-size': [
     { id: 'size', type: 'range', label: 'Size, longest side', min: 40, max: 160, step: 1, fmt: mm },
@@ -27,22 +29,22 @@ const SPEC = {
   'c-outline': [
     { id: 'outlineT', type: 'range', label: 'Outline threshold', min: 0.15, max: 0.85, step: 0.01, fmt: pct, hint: 'Lower takes in more of the hair and edges, higher trims them.' },
     { id: 'smooth', type: 'range', label: 'Outline smoothing', min: 0, max: 4, step: 0.1, fmt: mm, hint: 'Rounds off wisps and notches too fine to cut.' },
-    { id: 'neck', type: 'check', label: 'Include neck and shoulders' },
-    { id: 'hats', type: 'check', label: 'Include hat, glasses, headphones' },
+    { id: 'neck', type: 'check', label: 'Include neck and shoulders', who: 'person' },
+    { id: 'hats', type: 'check', label: 'Include hat, glasses, headphones', who: 'person' },
   ],
   'c-details': [
-    { id: 'hairOn', type: 'check', label: 'Hairline' },
-    { id: 'hairT', type: 'range', label: 'Hair threshold', min: 0.15, max: 0.85, step: 0.01, fmt: pct, sub: 'hairOn', hint: 'Lower counts more of the photo as hair.' },
+    { id: 'hairOn', type: 'check', label: 'Hairline', who: 'person' },
+    { id: 'hairT', type: 'range', label: 'Hair threshold', min: 0.15, max: 0.85, step: 0.01, fmt: pct, sub: 'hairOn', hint: 'Lower counts more of the photo as hair.', who: 'person' },
     { id: 'eyesOn', type: 'check', label: 'Eyes' },
     { id: 'eyeStyle', type: 'select', label: 'Eye style', sub: 'eyesOn', options: [['solid', 'Solid'], ['outline', 'Outline and pupil'], ['lid', 'Lid line']] },
-    { id: 'browsOn', type: 'check', label: 'Eyebrows' },
+    { id: 'browsOn', type: 'check', label: 'Eyebrows', who: 'person' },
     { id: 'noseOn', type: 'check', label: 'Nose' },
-    { id: 'noseStyle', type: 'select', label: 'Nose style', sub: 'noseOn', options: [['wings', 'Nostril wings'], ['nostrils', 'Nostrils only'], ['side', 'Bridge and wings'], ['base', 'Base line']] },
-    { id: 'glasses', type: 'select', label: 'Glasses', options: [['auto', 'Auto'], ['on', 'Always'], ['off', 'Never']] },
-    { id: 'glassesT', type: 'range', label: 'Glasses threshold', min: 0.15, max: 0.9, step: 0.01, fmt: pct, subIs: ['glasses', 'auto'], hint: 'Lower shows fainter frames.' },
-    { id: 'glassesScale', type: 'range', label: 'Glasses size', min: 0.8, max: 1.3, step: 0.02, fmt: pct, subNot: ['glasses', 'off'] },
+    { id: 'noseStyle', type: 'select', label: 'Nose style', sub: 'noseOn', options: [['wings', 'Nostril wings'], ['nostrils', 'Nostrils only'], ['side', 'Bridge and wings'], ['base', 'Base line']], who: 'person' },
+    { id: 'glasses', type: 'select', label: 'Glasses', options: [['auto', 'Auto'], ['on', 'Always'], ['off', 'Never']], who: 'person' },
+    { id: 'glassesT', type: 'range', label: 'Glasses threshold', min: 0.15, max: 0.9, step: 0.01, fmt: pct, subIs: ['glasses', 'auto'], hint: 'Lower shows fainter frames.', who: 'person' },
+    { id: 'glassesScale', type: 'range', label: 'Glasses size', min: 0.8, max: 1.3, step: 0.02, fmt: pct, subNot: ['glasses', 'off'], who: 'person' },
     { id: 'mouthOn', type: 'check', label: 'Mouth' },
-    { id: 'mouthStyle', type: 'select', label: 'Mouth style', sub: 'mouthOn', options: [['line', 'Line'], ['lips', 'Lips outline'], ['solid', 'Solid lips']] },
+    { id: 'mouthStyle', type: 'select', label: 'Mouth style', sub: 'mouthOn', options: [['line', 'Line'], ['lips', 'Lips outline'], ['solid', 'Solid lips']], who: 'person' },
     { id: 'featScale', type: 'range', label: 'Feature size', min: 0.8, max: 1.6, step: 0.02, fmt: pct, hint: 'Enlarges eyes, brows, nose and mouth so they print and stamp cleanly.' },
     { id: 'trace', type: 'select', label: 'Trace from photo', options: [['off', 'Off'], ['features', 'Eyes and mouth areas'], ['face', 'Whole face']], hint: 'Adds the dark detail found in the photo itself: glasses, lashes, beard edges.' },
     { id: 'traceT', type: 'range', label: 'Trace threshold', min: 0.04, max: 0.5, step: 0.01, fmt: pct, subNot: ['trace', 'off'], hint: 'Lower picks up fainter detail.' },
@@ -60,12 +62,13 @@ const SPEC = {
   ],
 };
 const ALL = Object.values(SPEC).flat();
-const BASE = { ...DEFAULTS, framing: 2.6 };
+const BASE = { ...DEFAULTS, framing: 2.6, petWhole: false };
 const META0 = { name: '', version: 1, material: 'PETG', designer: '', printer: '' };
 
 // ---- state --------------------------------------------------------------------------------------
 const FOLDS = ['size', 'outline', 'details', 'body', 'file'];
-const state = { p: { ...BASE }, meta: { ...META0 }, open: {}, view: 'photo', source: null, faces: [], faceIndex: 0, an: null, result: null, photoName: '', photoNote: '' };
+// kind: what the photo is of. 'person' uses face landmarks; 'pet' uses the pet outline and the dots the user taps.
+const state = { p: { ...BASE }, meta: { ...META0 }, open: {}, view: 'photo', source: null, faces: [], faceIndex: 0, kind: 'person', pet: null, petFrame: null, an: null, result: null, photoName: '', photoNote: '' };
 
 function loadSaved(extra) {
   let saved = extra;
@@ -128,9 +131,12 @@ function renderControls() {
 function summaries() {
   const p = state.p, n = v => `${+(+v).toFixed(1)} mm`;
   $('s-size').textContent = `${Math.round(p.size)} mm cookie · features ${n(p.imprint)} deep`;
-  $('s-outline').textContent = [p.neck ? 'Head and shoulders' : 'Head only', p.hats ? 'with hat' : '', `smoothing ${n(p.smooth)}`].filter(Boolean).join(' · ');
-  const on = [p.hairOn && 'hairline', p.eyesOn && 'eyes', p.browsOn && 'eyebrows', p.noseOn && 'nose', p.mouthOn && 'mouth',
-    p.glasses === 'on' ? 'glasses' : p.glasses === 'auto' ? 'glasses if worn' : '', p.trace !== 'off' && 'photo trace'].filter(Boolean).join(', ');
+  const isPet = state.kind === 'pet';
+  $('s-outline').textContent = (isPet ? [p.petWhole ? 'Whole pet' : 'Head only', `smoothing ${n(p.smooth)}`]
+    : [p.neck ? 'Head and shoulders' : 'Head only', p.hats ? 'with hat' : '', `smoothing ${n(p.smooth)}`]).filter(Boolean).join(' · ');
+  const on = (isPet ? [p.eyesOn && 'eyes', p.noseOn && 'nose', p.mouthOn && 'mouth', p.trace !== 'off' && 'photo trace']
+    : [p.hairOn && 'hairline', p.eyesOn && 'eyes', p.browsOn && 'eyebrows', p.noseOn && 'nose', p.mouthOn && 'mouth',
+      p.glasses === 'on' ? 'glasses' : p.glasses === 'auto' ? 'glasses if worn' : '', p.trace !== 'off' && 'photo trace']).filter(Boolean).join(', ');
   $('s-details').textContent = on ? on[0].toUpperCase() + on.slice(1) : 'Outline only';
   $('s-body').textContent = [p.mirror ? 'Mirrored for stamping' : 'Not mirrored', p.holes ? 'push-out holes' : 'solid back', p.label ? 'name on the back' : ''].filter(Boolean).join(' · ');
 }
@@ -173,7 +179,12 @@ function syncControls() {
     if (c.subIs) on = state.p[c.subIs[0]] === c.subIs[1];
     row.classList.toggle('off', !on);
     for (const i of row.querySelectorAll('input,select')) i.disabled = !on;
+    row.hidden = !!c.who && c.who !== state.kind;
+    if (c.petHint) row.querySelector('.fine').textContent = state.kind === 'pet' ? c.petHint : c.hint;
   }
+  $('k-person').setAttribute('aria-pressed', state.kind === 'person');
+  $('k-pet').setAttribute('aria-pressed', state.kind === 'pet');
+  $('kind').hidden = !state.source;
   for (const key of Object.keys(META0)) $(`m-${key}`).value = state.meta[key];
   $('v-photo').setAttribute('aria-pressed', state.view === 'photo');
   $('v-cookie').setAttribute('aria-pressed', state.view === 'cookie');
@@ -226,7 +237,11 @@ async function setPhoto(blob, name, note = '') {
     await new Promise(r => setTimeout(r, 20));
     state.faces = await findFaces(state.source);
     state.faceIndex = 0;
+    state.pet = null; state.petFrame = null;
+    state.kind = state.faces.length ? 'person' : 'pet';
+    if (state.kind === 'pet') await loadPet(true);
     renderFaces();
+    syncControls();
     await reanalyze();
   } catch (e) {
     console.error(e);
@@ -234,10 +249,44 @@ async function setPhoto(blob, name, note = '') {
   }
 }
 
+// Find the pet's outline in the current photo. Fails soft: without it the photo is still cut as a
+// plain outline. The eyes and nose are tapped by the user afterwards (see "pet dots").
+async function loadPet(fresh) {
+  if (state.pet || !state.source) return;
+  try {
+    status(petModelLoaded() ? 'Looking for the pet…' : 'Loading the pet model (30 MB, first pet photo only)…', 'busy');
+    await new Promise(r => setTimeout(r, 20));
+    state.pet = await findPet(state.source);
+    if (fresh && state.view !== 'photo') { state.view = 'photo'; save(); }     // the taps go on the photo
+  } catch (e) {
+    console.error(e);
+    state.pet = null;
+  }
+}
+
+async function setKind(kind) {
+  if (!state.source || kind === state.kind) return;
+  state.kind = kind;
+  if (kind === 'pet') await loadPet(true);
+  renderFaces();
+  syncControls();
+  await reanalyze();
+}
+
+// The crop follows the dots, but small nudges of a dot should not make the picture jump.
+function stablePetFrame() {
+  // the whole animal stays in view until the taps are done, so nothing moves under the finger
+  const p = state.p, whole = p.petWhole || state.pet.step < 3, key = `${p.framing}|${whole}`;
+  const f = { ...petFrame(state.pet, p.framing, whole), key }, o = state.petFrame;
+  if (o && o.key === key && f.head && Math.hypot(f.cx - o.cx, f.cy - o.cy) < 0.1 * o.side && Math.abs(f.side / o.side - 1) < 0.12) return o;
+  state.petFrame = f;
+  return f;
+}
+
 function renderFaces() {
   const box = $('faces');
   box.replaceChildren();
-  box.hidden = state.faces.length < 2;
+  box.hidden = state.kind !== 'person' || state.faces.length < 2;
   if (box.hidden) return;
   box.append(el('span', { text: `${state.faces.length} faces found:` }));
   state.faces.forEach((f, i) => {
@@ -250,10 +299,15 @@ function renderFaces() {
 async function reanalyze() {
   if (!state.source) return;
   try {
-    status('Finding hair, face and outline…', 'busy');
-    await new Promise(r => setTimeout(r, 20));
-    state.an = await analyze(state.source, state.faces[state.faceIndex] || null, state.p.framing);
-    $('photo-note').textContent = state.photoNote;
+    if (state.kind === 'pet' && state.pet) {
+      state.an = analyzePet(state.source, state.pet, stablePetFrame());
+    } else {
+      status('Finding hair, face and outline…', 'busy');
+      await new Promise(r => setTimeout(r, 20));
+      state.an = await analyze(state.source, state.kind === 'person' ? state.faces[state.faceIndex] || null : null, state.p.framing);
+    }
+    $('photo-note').textContent = state.an.kind === 'pet' && petDots().length ? 'Drag a dot to move it.' : state.photoNote;
+    petBar();
     showFilename();
     rebuild();
   } catch (e) {
@@ -391,14 +445,16 @@ function rebuild() {
     status(warnings[0] || 'Nothing to cut.', 'error');
     return;
   }
-  if (!state.an.hasFace) warnings.unshift('No face was found, so this is an outline of the whole subject. Use "Trace from photo" for inner detail.');
+  const isPet = state.an.kind === 'pet';
+  if (!isPet && !state.an.hasFace) warnings.unshift(state.kind === 'pet' ? 'The pet model could not be loaded, so this is a plain outline. Check the connection and add the photo again.'
+    : 'No face was found, so this is an outline of the whole subject. Use "Trace from photo" for inner detail.');
   if (res.stats.pieces > 1) warnings.push('The model came out in more than one piece. Turn on a back plate thicker than 0.');
   drawFlat();
   glassesNote(res);
   view3d.setMesh(res.mesh.positions, res.mesh.indices, res.stats.label ? res.stats.label.depth : null);
   showStats(res.stats, warnings);
   $('export').disabled = false;
-  status(state.an.hasFace ? 'Ready. Adjust the settings, then save the 3MF.' : 'Ready, outline only.', '');
+  status(isPet ? (state.pet.step < 3 ? PET_ASK[state.pet.step] : 'Ready. Adjust the settings, then save the 3MF.') : state.an.hasFace ? 'Ready. Adjust the settings, then save the 3MF.' : 'Ready, outline only.', '');
 }
 
 function showStats(s, warnings) {
@@ -472,6 +528,17 @@ function drawFlat() {
     g.restore();
   }
 
+  // pet: the tapped dots (eyes white, nose filled)
+  if (state.view === 'photo' && an.kind === 'pet') {
+    const r = N / 62;
+    petDots().forEach(({ ref: { p: [u, v] }, nose }, i) => {
+      g.beginPath(); g.arc(u * N, v * N, r, 0, 2 * Math.PI);
+      g.fillStyle = nose ? accent : '#fff'; g.fill();
+      g.lineWidth = N / 210; g.strokeStyle = nose ? '#fff' : accent; g.stroke();
+      if (dotDrag && dotDrag.i === i) { g.beginPath(); g.arc(u * N, v * N, r * 1.9, 0, 2 * Math.PI); g.lineWidth = N / 300; g.strokeStyle = '#fff'; g.stroke(); }
+    });
+  }
+
   // drawing-style dimension lines, true to the size setting
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const poly of res.outline) for (const [x, y] of poly) { const [px, py] = toPx(x, y); x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py); }
@@ -492,6 +559,118 @@ function drawFlat() {
   g.stroke();
   label(`${res.stats.w.toFixed(0)} mm`, (x0 + x1) / 2, yb, false);
   label(`${res.stats.h.toFixed(0)} mm`, xr, (y0 + y1) / 2, true);
+}
+
+// ---- pet dots -----------------------------------------------------------------------------------
+// There is no eye finder for animals that is right often enough, so the user taps: one eye, the
+// other eye, the nose. Each tap snaps to the spot under it. Afterwards the dots can be dragged.
+const PET_ASK = ['Tap one of the pet\'s eyes on the photo.', 'Now tap the other eye.', 'Now tap the nose (or the beak).'];
+let dotDrag = null, tapAt = null;
+// the dots in view, in crop units; they are the same objects the cutter reads, so a drag is live
+function petDots() {
+  const q = state.an?.kind === 'pet' ? state.an.pet : null;
+  return q ? [...q.eyes.map(ref => ({ ref, nose: false })), ...(q.nose ? [{ ref: q.nose, nose: true }] : [])] : [];
+}
+function petBar() {
+  const pet = state.kind === 'pet' ? state.pet : null;
+  $('petbar').hidden = !pet;
+  if (!pet) return;
+  $('pet-ask').textContent = pet.step < 3 ? PET_ASK[pet.step] : '';
+  $('pet-skip').hidden = pet.step >= 3;
+  $('pet-skip').textContent = pet.step === 0 ? 'No eyes showing' : pet.step === 1 ? 'Only one eye showing' : 'No nose';
+  $('pet-again').hidden = !pet.eyes.length && !pet.nose && pet.step === 0;
+}
+function dotAt(e) {
+  if (state.view !== 'photo' || state.an?.kind !== 'pet') return null;
+  const cv = $('flat'), r = cv.getBoundingClientRect();
+  const u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
+  // while dots are still being placed a tap beside one is the next dot, not a grab (small faces)
+  let best = null;
+  const reach = state.pet && state.pet.step < 3 ? 10 : 26;
+  petDots().forEach(({ ref: { p: pt } }, i) => {
+    const dd = Math.hypot((pt[0] - u) * r.width, (pt[1] - v) * r.height);
+    if (dd < reach && (!best || dd < best.dd)) best = { i, dd, du: pt[0] - u, dv: pt[1] - v };
+  });
+  return best;
+}
+// crop units -> source pixels
+function toSource([u, v]) { const { x0, y0, side } = state.an.frame; return [x0 + u * side, y0 + v * side]; }
+
+async function placeTap(u, v) {
+  let pet = state.pet;
+  if (!pet || pet.step >= 3 || busyTap) return;
+  const [x, y] = toSource([u, v]);
+  if (x < 0 || y < 0 || x >= pet.W || y >= pet.H) return;
+  busyTap = true;
+  try {
+    // a first tap that is not on the outline means the outline is of something else: look again there
+    if (pet.step === 0 && !onPet(pet, x, y)) {
+      status('Looking for the pet there…', 'busy');
+      await new Promise(r => setTimeout(r, 20));
+      try {
+        const again = await findPet(state.source, [x / pet.W, y / pet.H]);
+        if (onPet(again, x, y) && again.area > 0.01 * again.mw * again.mh && again.area < 0.92 * again.mw * again.mh) { state.pet = pet = again; state.petFrame = null; }
+      } catch (e) { console.error(e); }
+    }
+    const kind = pet.step < 2 ? 'eye' : 'nose', dot = snapDot(pet, x, y, kind);
+    if (kind === 'eye') pet.eyes.push(dot); else pet.nose = dot;
+    pet.step++;
+    await reanalyze();
+  } finally { busyTap = false; }
+}
+let busyTap = false;
+
+function dotEvents() {
+  const cv = $('flat');
+  const clamp = v => Math.min(0.985, Math.max(0.015, v));
+  const uv = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+  cv.addEventListener('pointerdown', e => {
+    tapAt = null;
+    if (state.view !== 'photo' || state.an?.kind !== 'pet') return;
+    const hit = dotAt(e);
+    if (!hit) { tapAt = { x: e.clientX, y: e.clientY }; return; }
+    dotDrag = hit;
+    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
+    e.preventDefault();
+    drawFlat();
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!dotDrag) { cv.style.cursor = dotAt(e) ? 'grab' : state.kind === 'pet' && state.pet && state.pet.step < 3 && state.view === 'photo' ? 'crosshair' : ''; return; }
+    const [u, v] = uv(e);
+    petDots()[dotDrag.i].ref.p = [clamp(u + dotDrag.du), clamp(v + dotDrag.dv)];
+    schedule();
+  });
+  cv.addEventListener('pointerup', e => {
+    if (dotDrag) {
+      // dropped: store against the photo, exactly where it was put (a drag is the fine adjustment,
+      // so it is not snapped, and the size measured at the first tap is kept)
+      const d = petDots()[dotDrag.i], pet = state.pet, [x, y] = toSource(d.ref.p);
+      dotDrag = null;
+      const old = d.nose ? pet.nose : pet.eyes[state.an.pet.eyes.indexOf(d.ref)];
+      if (old) { old.x = x; old.y = y; }
+      reanalyze();
+    } else if (tapAt && Math.hypot(e.clientX - tapAt.x, e.clientY - tapAt.y) < 12) {
+      const [u, v] = uv(e);
+      placeTap(u, v);
+    }
+    tapAt = null;
+  });
+  cv.addEventListener('pointercancel', () => { tapAt = null; if (dotDrag) { dotDrag = null; reanalyze(); } });
+  // on a touch screen, a finger that lands on a dot moves the dot, not the page
+  cv.addEventListener('touchstart', e => { const t = e.touches[0]; if (t && dotAt(t)) e.preventDefault(); }, { passive: false });
+  $('pet-skip').addEventListener('click', () => {
+    const pet = state.pet;
+    if (!pet || pet.step >= 3) return;
+    pet.step = pet.step < 2 ? 2 : 3;                   // no (second) eye -> on to the nose; no nose -> done
+    reanalyze();
+  });
+  $('pet-again').addEventListener('click', () => {
+    const pet = state.pet;
+    if (!pet) return;
+    pet.eyes = []; pet.nose = null; pet.step = 0; state.petFrame = null;
+    if (state.view !== 'photo') { state.view = 'photo'; syncControls(); save(); }
+    reanalyze();
+  });
 }
 
 // ---- export -------------------------------------------------------------------------------------
@@ -568,6 +747,9 @@ function start(hot) {
 
   $('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) { state.meta.name = ''; setPhoto(f, f.name); } e.target.value = ''; });
   $('capture-file').addEventListener('change', e => { const f = e.target.files[0]; if (f) { state.meta.name = ''; setPhoto(f, 'Camera'); } e.target.value = ''; });
+  $('k-person').addEventListener('click', () => setKind('person'));
+  $('k-pet').addEventListener('click', () => setKind('pet'));
+  dotEvents();
   $('camera').addEventListener('click', openCamera);
   $('cam-shoot').addEventListener('click', shoot);
   $('cam-cancel').addEventListener('click', () => $('cam').close());
@@ -601,6 +783,6 @@ function start(hot) {
 }
 
 // test hooks (also handy from the console)
-window.cookieApp = { state, exportBlob, rebuild, setPhoto, sync: () => { syncControls(); schedule(); } };
+window.cookieApp = { state, exportBlob, rebuild, setPhoto, setKind, reanalyze, sync: () => { syncControls(); schedule(); } };
 
 if (window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data ?? null);

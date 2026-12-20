@@ -313,13 +313,18 @@ function prep(an) {
   if (an._prep) return an._prep;
   const { fields, fw, fh } = an;
   const b = f => blur(f, fw, fh, 1.0);
-  const c = { hair: b(fields[HAIR]), face: b(fields[FACE]), other: b(fields[OTHER]) };
-  const body = new Float32Array(fw * fh);
-  for (let i = 0; i < body.length; i++) body[i] = fields[BODY][i] + fields[CLOTHES][i];
-  c.body = b(body);
+  let c;
+  if (an.kind === 'pet') c = { mask: b(an.mask) };
+  else {
+    c = { hair: b(fields[HAIR]), face: b(fields[FACE]), other: b(fields[OTHER]) };
+    const body = new Float32Array(fw * fh);
+    for (let i = 0; i < body.length; i++) body[i] = fields[BODY][i] + fields[CLOTHES][i];
+    c.body = b(body);
+  }
   // "darker than its surroundings" field for tracing photo detail
   let faceW = 0.3;
   if (an.pts) faceW = Math.max(0.1, dist(an.pts[234], an.pts[454]));
+  else if (an.pet) faceW = Math.min(0.6, Math.max(0.1, an.pet.eyes.length === 2 ? 2 * dist(an.pet.eyes[0].p, an.pet.eyes[1].p) : 0.4 * an.pet.size));
   const small = blur(an.gray, an.gw, an.gh, 0.9);
   const large = blur(an.gray, an.gw, an.gh, Math.max(3, faceW * an.gw * 0.11));
   const dog = new Float32Array(small.length);
@@ -348,15 +353,20 @@ function run(an, p, wantMesh) {
   const warnings = [];
   const sx = p.mirror ? -1 : 1;
 
-  const head = new Float32Array(fw * fh);
-  for (let i = 0; i < head.length; i++) {
-    let v = an.hasFace ? c.hair[i] + c.face[i] : c.hair[i] + c.face[i] + c.body[i] + c.other[i];
-    if (an.hasFace && p.hats) v += c.other[i];
-    if (an.hasFace && p.neck) v += c.body[i];
-    head[i] = v;
+  const pet = an.kind === 'pet';
+  let head;
+  if (pet) head = c.mask;
+  else {
+    head = new Float32Array(fw * fh);
+    for (let i = 0; i < head.length; i++) {
+      let v = an.hasFace ? c.hair[i] + c.face[i] : c.hair[i] + c.face[i] + c.body[i] + c.other[i];
+      if (an.hasFace && p.hats) v += c.other[i];
+      if (an.hasFace && p.neck) v += c.body[i];
+      head[i] = v;
+    }
   }
   const headLoops = contours(head, fw, fh, p.outlineT);
-  const hairLoops = contours(c.hair, fw, fh, p.hairT);
+  const hairLoops = pet ? [] : contours(c.hair, fw, fh, p.hairT);
   let _h05 = null;
   const hairLoops05 = () => _h05 || (_h05 = contours(c.hair, fw, fh, 0.5));
 
@@ -372,6 +382,21 @@ function run(an, p, wantMesh) {
       const hair = fromLoops(p.hairT <= 0.5 ? hairLoops : hairLoops05(), map);
       s = sub(s, sub(below, hair));
       s = un(s, evenOdd([OVAL.map(i => map(an.pts[i]))]));
+    } else if (pet && an.pet.head) {
+      // head only: what lies inside a circle around the face, plus anything small that pokes out of
+      // it (ears, tufts). The body is the one large piece outside, and is left behind.
+      const { c: hc, r } = an.pet.head, ring = [];
+      for (let i = 0; i < 72; i++) { const a = (i / 72) * 2 * Math.PI; ring.push(map([hc[0] + r * Math.cos(a), hc[1] + r * Math.sin(a)])); }
+      const circ = evenOdd([ring]), core = inter(s, circ);
+      if (!core.isEmpty()) {
+        const eps = 0.012 * dist(map(hc), map([hc[0] + r, hc[1]])), lim = 0.3 * core.area();
+        // a piece that runs on to the edge of the picture carries on beyond it: that is body, not an ear
+        const sn = an.pet.seen, c0 = map([sn.x0, sn.y0]), c1 = map([sn.x1, sn.y1]), edge = 0.02 * dist(map([0, 0]), map([1, 0]));
+        const lo = [Math.min(c0[0], c1[0]) + edge, Math.min(c0[1], c1[1]) + edge], hi = [Math.max(c0[0], c1[0]) - edge, Math.max(c0[1], c1[1]) - edge];
+        const inside = q => { const bb = q.bounds(); return bb.min[0] > lo[0] && bb.min[1] > lo[1] && bb.max[0] < hi[0] && bb.max[1] < hi[1]; };
+        const extra = sub(s, circ).decompose().map(k).filter(q => q.area() < lim && inside(q)).map(q => inter(off(q, eps), s));
+        s = unionAll([core, ...extra]);
+      }
     }
     s = largestOuter(s);
     if (smooth > 0.01) s = off(off(off(s, smooth), -2 * smooth), smooth);
@@ -400,7 +425,7 @@ function run(an, p, wantMesh) {
   let hairShape = empty(), faceRegion = S;
 
   // ---- hair + hairline ----
-  {
+  if (!pet) {
     let hair = inter(fromLoops(hairLoops, map), S);
     hair = dropSmall(close(open(hair, 0.6), 0.6), 8);
     hairShape = hair;
@@ -496,6 +521,66 @@ function run(an, p, wantMesh) {
       }
     }
     featureZone = unionAll(zone);
+  } else if (pet && (an.pet.eyes.length || an.pet.nose)) {
+    // ---- pet features: drawn at the dots the user tapped (up to two eyes, a nose) ----
+    // A dot carries the size measured in the photo (r, 0 when nothing clear was under the tap).
+    const q = an.pet, fs = p.featScale, zone = [];
+    const mmPer = dist(map([0, 0]), map([1, 0]));           // mm per crop width
+    const E = q.eyes.map(e => map(e.p)), Nn = q.nose ? map(q.nose.p) : null;
+    const two = E.length === 2;
+    const d = two ? Math.max(1e-3, dist(E[0], E[1])) : 0;   // mm between the eyes
+    const body = q.size * mmPer;                            // mm, square root of the pet's area
+    // "down the face": from between the eyes to the nose; without a nose, square to the eye line
+    let dn = [0, -1];
+    if (two) {
+      const mid = [(E[0][0] + E[1][0]) / 2, (E[0][1] + E[1][1]) / 2];
+      const sq = [(E[1][1] - E[0][1]) / d, -(E[1][0] - E[0][0]) / d];
+      dn = sq[1] > 0 ? [-sq[0], -sq[1]] : sq;
+      if (Nn) { const v = [Nn[0] - mid[0], Nn[1] - mid[1]], L = Math.hypot(v[0], v[1]); if (L > 0.15 * d) dn = [v[0] / L, v[1] / L]; }
+    }
+    const rt = [-dn[1], dn[0]];
+    const at = (o, x, y) => [o[0] + x * rt[0] + y * dn[0], o[1] + x * rt[1] + y * dn[1]];
+    // both eyes are cut the same size: the mean of the ones that could be measured
+    const seen = q.eyes.filter(e => e.r), eyeR = seen.length ? seen.reduce((t, e) => t + e.r, 0) / seen.length * mmPer : 0;
+    q.eyes.forEach((eye, i) => {
+      const e = E[i];
+      // kept in proportion to the face: a tap can catch just a highlight, or a whole dark patch
+      const stock = two ? 0.1 * d : 0.028 * body, lo = two ? 0.07 * d : 0.015 * body, hi = two ? 0.16 * d : 0.06 * body;
+      const er = Math.max(1.0, Math.min(hi, Math.max(lo, eyeR || stock)) * fs);
+      const disc = stroke([e], 2 * er);
+      zone.push(off(disc, 2.2));
+      if (!p.eyesOn) return;
+      if (p.eyeStyle === 'solid') parts.push(disc);
+      else if (p.eyeStyle === 'outline') {
+        const R = Math.max(er * 1.2, 1.4 + w / 2);
+        parts.push(sub(stroke([e], 2 * R + w), stroke([e], Math.max(0.2, 2 * R - w))));
+        parts.push(stroke([e], Math.max(1.4, er)));
+      } else {
+        const arc = [];
+        for (let k = 0; k <= 12; k++) { const t = (k / 12) * Math.PI; arc.push(at(e, 1.25 * er * Math.cos(t), 0.7 * er * Math.sin(t))); }
+        parts.push(stroke(arc, w));
+      }
+    });
+    if (Nn) {
+      const stock = two ? 0.3 * d : 0.07 * body, lo = two ? 0.18 * d : 0.03 * body, hi = two ? 0.6 * d : 0.16 * body;
+      const nw = Math.max(2.6, Math.min(hi, Math.max(lo, q.nose.r ? 2.3 * q.nose.r * mmPer : stock)) * fs), nh = 0.74 * nw;
+      const tri = evenOdd([[at(Nn, -nw / 2, -nh / 2), at(Nn, nw / 2, -nh / 2), at(Nn, 0, nh / 2)]]);
+      const nose = off(off(tri, -0.15 * nw), 0.19 * nw);
+      zone.push(off(nose, 1.5));
+      if (p.noseOn) parts.push(nose);
+      // mouth: a line down from the nose, then a curl out to each side
+      const B = at(Nn, 0, 0.42 * nh), pl = Math.max(1.2, 0.55 * nh), Pm = at(B, 0, pl), mr = Math.max(1.6, 0.42 * nw);
+      const bits = [stroke([B, Pm], w)];
+      for (const side of [-1, 1]) {
+        const curl = [];
+        for (let k = 0; k <= 14; k++) { const t = (k / 14) * 0.8 * Math.PI; curl.push(at(Pm, side * mr * (1 - Math.cos(t)), 0.85 * mr * Math.sin(t))); }
+        bits.push(stroke(curl, w));
+      }
+      const mouth = unionAll(bits);
+      zone.push(off(mouth, 1.5));
+      if (p.mouthOn) parts.push(mouth);
+    }
+    featureZone = unionAll(zone);
   }
   if (glassesShape) {
     // keep eyes and brows from fusing with the rims: cut them back where a rim crosses
@@ -507,7 +592,7 @@ function run(an, p, wantMesh) {
   // ---- traced photo detail (threshold) ----
   if (p.trace !== 'off') {
     let region;
-    if (p.trace === 'features' && an.hasFace) region = featureZone;
+    if (p.trace === 'features' && (an.hasFace || (pet && !featureZone.isEmpty()))) region = featureZone;
     else region = off(an.hasFace ? faceRegion : S, -(p.wall * 0 + 2.0));
     let tr = fromLoops(contours(c.dog, an.gw, an.gh, p.traceT), map, 0.03);
     tr = inter(tr, region);

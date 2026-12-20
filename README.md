@@ -1,13 +1,25 @@
 # Photo cookie cutter maker
 
-Turn a portrait photo into a 3D-printable cookie cutter: an outline cutter with lower ridges that
-press the hairline, eyes, eyebrows, nose and mouth into the dough. Saves a 3MF for Bambu Studio
-or any other slicer.
+Turn a photo of a person or a pet into a 3D-printable cookie cutter: an outline cutter with lower
+ridges that press the hairline, eyes, eyebrows, nose and mouth into the dough. Saves a 3MF for
+Bambu Studio or any other slicer.
 
 **Use it:** https://duanntopology.github.io/photo-cookie-cutter-maker/
 
 Drop in a photo, choose a file, or take one with the computer's webcam or the phone's camera.
 Everything runs in your browser. The photo is never uploaded.
+
+## Pets
+
+A photo with no human face in it is treated as a pet (dog, cat, rabbit, bird, guinea pig; a
+Person / Pet switch sits above the settings). The outline is found automatically. Then tap the
+photo three times: one eye, the other eye, the nose or beak. Buttons skip an eye or the nose for
+a pet seen from the side. The cutter is the head with its ears; "Whole pet, not just the head" in
+Photo keeps the body. Dots can be dragged afterwards, and "Start again" clears them. If the
+outline is around the wrong thing, tap the pet itself and it is found again from that point.
+
+The pet outline model (30 MB) is fetched from Google's MediaPipe model store the first time a pet
+photo is used. The photo itself still never leaves the browser.
 
 ## What you can adjust
 
@@ -45,6 +57,7 @@ web host can serve it.
 ## How it works
 
 - `app/js/detect.js` - MediaPipe face landmarks + hair/skin segmentation, cropped around the face
+- `app/js/pet.js` - pets: MediaPipe interactive segmenter for the outline, tapped dots for eyes and nose, head crop
 - `app/js/contour.js` - blur + marching squares (threshold -> outlines)
 - `app/js/cutter.js` - 2D shapes in mm and the printable solid (Manifold)
 - `app/js/threemf.js` - 3MF writer
@@ -57,4 +70,6 @@ web host can serve it.
 - `app/vendor/manifold` - manifold-3d 4.0.0, Apache-2.0
 - `app/vendor/three` - three.js 0.187.0, MIT
 - `app/models` - `face_landmarker.task` and `selfie_multiclass_256x256.tflite` from Google MediaPipe, Apache-2.0
+- Pet outline model `interactive_segmentation.task` (MediaPipe Magic Touch v2, Apache-2.0), loaded at run time from
+  `storage.googleapis.com/mediapipe-models`; a copy at `app/models/interactive_segmentation.task` is used instead if present
 - `app/samples/astronaut.png` - NASA portrait of astronaut Eileen Collins, public domain

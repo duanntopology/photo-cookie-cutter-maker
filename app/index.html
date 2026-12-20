@@ -32,9 +32,10 @@
     <section class="group" id="g-photo">
       <h2>Photo</h2>
       <div class="drop" id="drop">
-        <p><strong>Drop a portrait here</strong>, use Choose photo, or Take photo with this device's camera. One clear, front-facing face on a plain background works best.</p>
+        <p><strong>Drop a photo here</strong>, use Choose photo, or Take photo with this device's camera. A person or a pet: one clear face, looking at the camera, on a plain background works best.</p>
         <p class="fine">The photo stays in this browser. Nothing is uploaded.</p>
       </div>
+      <div class="kind" id="kind" hidden><span>This is a</span><div class="seg" role="group" aria-label="What the photo shows"><button type="button" id="k-person" aria-pressed="true">Person</button><button type="button" id="k-pet" aria-pressed="false">Pet</button></div></div>
       <div class="faces" id="faces" hidden></div>
       <div id="c-photo"></div>
       <p class="fine">That is all it needs: add a photo, then Save 3MF. Open a section below to fine-tune it.</p>
@@ -82,6 +83,7 @@
             <button type="button" id="v-cookie" aria-pressed="false">Baked</button>
           </div>
         </div>
+        <div class="petbar" id="petbar" hidden><strong id="pet-ask"></strong><button type="button" id="pet-skip">Skip</button><button type="button" id="pet-again">Start again</button></div>
         <div class="canvas-wrap"><canvas id="flat" width="900" height="900" aria-label="Cookie outline and imprint lines over the photo"></canvas></div>
         <p class="fine" id="photo-note"></p>
       </section>

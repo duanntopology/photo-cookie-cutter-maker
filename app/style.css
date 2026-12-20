@@ -128,6 +128,11 @@ details.group { display: block; padding: 0; }
   background: var(--paper);
 }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.kind { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.petbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 30px; margin-bottom: 8px; font-size: 14px; }
+.petbar strong { color: var(--accent); margin-right: auto; }
+.petbar button { font: 500 12px var(--font-body); padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+[hidden] { display: none !important; }
 .faces { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .faces button { font: 500 12px var(--font-mono); padding: 5px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
 .faces button[aria-pressed="true"] { background: var(--ink); color: var(--panel); border-color: var(--ink); }
