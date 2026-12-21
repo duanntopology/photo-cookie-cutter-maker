@@ -228,7 +228,7 @@ let reTimer = 0;
 function changed(c) {
   syncControls();
   save();
-  if (c.reanalyze) { clearTimeout(reTimer); reTimer = setTimeout(() => reanalyze(), 180); } else schedule();
+  if (c.reanalyze) { clearTimeout(reTimer); reTimer = setTimeout(() => { reTimer = 0; reanalyze(); }, 180); } else schedule();
 }
 
 // ---- status -------------------------------------------------------------------------------------
@@ -301,6 +301,7 @@ async function loadPet(fresh) {
 async function setKind(kind) {
   if (!state.source || kind === state.kind) return;
   state.kind = kind;
+  $('export').disabled = true;                       // until the cutter of the new kind is built
   if (kind === 'pet') await loadPet(true);
   renderFaces();
   syncControls();
@@ -330,12 +331,15 @@ function renderFaces() {
   });
 }
 
-let anSeq = 0;
-async function reanalyze() {
+// anRun is the analysis in flight, so that Save can wait for it instead of writing the cutter before it
+let anSeq = 0, anRun = Promise.resolve();
+function reanalyze() { anRun = analyzeNow(); return anRun; }
+async function analyzeNow() {
   if (!state.source) return;
   const seq = ++anSeq;
   try {
     if (state.kind === 'word') {
+      if (state.an?.kind !== 'word') { $('export').disabled = true; status('Drawing the letters…', 'busy'); }
       const an = state.p.wordSource === 'text' ? await analyzeWordText(state.p) : analyzeWordImage(state.source, state.p);
       if (seq !== anSeq) return;                       // typing went on while the lettering loaded
       state.an = an;
@@ -736,6 +740,9 @@ function fileStem() {
 function showFilename() { $('filename').textContent = `Saves as ${fileStem()}.3mf`; $('s-file').textContent = `${fileStem()}.3mf`; }
 
 async function exportBlob() {
+  // catch up first: a change still waiting out its delay, or an analysis still running
+  if (reTimer) { clearTimeout(reTimer); reTimer = 0; reanalyze(); }
+  await anRun;
   if (state.result && !state.result.mesh) rebuild();
   const res = state.result;
   if (!res || !res.mesh) throw new Error('Nothing to export yet');
