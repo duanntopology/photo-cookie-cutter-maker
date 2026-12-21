@@ -4,7 +4,7 @@
 // Print orientation: back plate on the bed (z = 0), cutting edge up. No overhangs.
 //   z 0 .. plate                      back plate (outline + flange), optional push-out holes
 //   z 0 .. plate + depth              cutting wall, inner face = cookie outline, thin at the tip
-//   z 0 .. plate + depth - setback    detail ridges (hairline, eyes, mouth ...), setback = dough - imprint
+//   z 0 .. plate + depth - setback    detail ridges (hairline, eyes, mouth, letters ...), setback = dough - imprint
 
 import Module from '../vendor/manifold/manifold.js';
 import { blur, contours, polyArea, chaikin } from './contour.js';
@@ -26,6 +26,7 @@ export const DEFAULTS = {
   mouthOn: true, mouthStyle: 'line', featScale: 1.1,
   glasses: 'auto', glassesT: 0.35, glassesScale: 1,
   trace: 'off', traceT: 0.2,
+  wordStyle: 'solid', wordWeight: 0, wordShape: 'hug', wordMargin: 4,
   mirror: true, holes: true, label: true,
   plate: 1.6, flange: 4, wall: 1.6, edge: 0.8,
 };
@@ -348,6 +349,7 @@ export function build(an, p, wantMesh = true) {
 }
 
 function run(an, p, wantMesh) {
+  if (an.kind === 'word') return runWord(an, p, wantMesh);
   const c = prep(an);
   const { fw, fh } = an;
   const warnings = [];
@@ -602,7 +604,128 @@ function run(an, p, wantMesh) {
 
   let D = inter(unionAll(parts), S);
   if (!D.isEmpty()) D = simp(close(D, 0.3), 0.03);
+  return solidify(S, D, hairShape, toU, warnings, glassesInfo, p, wantMesh);
+}
 
+// ---- words ----------------------------------------------------------------------------------
+// Nearest points of two closed polygons (vertex against edge, both ways).
+function nearest(A, B) {
+  let best = { d: Infinity, a: A[0], b: B[0] };
+  const scan = (P, Q, flip) => {
+    for (const [px, py] of P) {
+      for (let i = 0, n = Q.length; i < n; i++) {
+        const [x1, y1] = Q[i], [x2, y2] = Q[(i + 1) % n], dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy;
+        let t = L > 0 ? ((px - x1) * dx + (py - y1) * dy) / L : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const qx = x1 + t * dx, qy = y1 + t * dy, d = Math.hypot(px - qx, py - qy);
+        if (d < best.d) best = flip ? { d, a: [qx, qy], b: [px, py] } : { d, a: [px, py], b: [qx, qy] };
+      }
+    }
+  };
+  scan(A, B, false); scan(B, A, true);
+  return best;
+}
+
+// Separate pieces -> one shape. Largest piece first, then always the piece nearest to what is
+// already joined. Each pair is joined across its shortest gap by a bar of the given width, plus
+// the whole strip of dough that lies between the two (two lines of text join along their length,
+// not by one thin neck).
+function joinPieces(s, width, fill) {
+  const parts = s.decompose().map(k).sort((a, b) => b.area() - a.area());
+  if (parts.length <= 1) return s;
+  if (parts.length > 80) return fill(close(s, 6));         // a noisy picture, not lettering
+  const slim = parts.map(c => simp(c, 0.2));
+  const ring = slim.map(c => { let best = null, A = 0; for (const q of c.toPolygons()) { const a = Math.abs(polyArea(q)); if (a > A) { A = a; best = q; } } return best; });
+  const joined = [0], rest = parts.map((_, i) => i).slice(1).filter(i => ring[i]), add = [], memo = new Map();
+  const gap = (i, j) => { const key = i * 1000 + j; if (!memo.has(key)) memo.set(key, nearest(ring[i], ring[j])); return memo.get(key); };
+  const webs = parts.length <= 30;
+  while (rest.length) {
+    let pick = null;
+    for (const r of rest) for (const j of joined) { const g = gap(j, r); if (!pick || g.d < pick.g.d) pick = { r, j, g }; }
+    add.push(stroke([pick.g.a, pick.g.b], width));
+    if (webs) {
+      // what closing the pair fills, less what closing each one alone fills: only the strip between them
+      // (reaching a little further than the shortest gap, since the facing edges are bumpy)
+      const A = slim[pick.j], B = slim[pick.r], bb = B.bounds(), ba = A.bounds();
+      const small = Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], ba.max[0] - ba.min[0], ba.max[1] - ba.min[1]);
+      const r = pick.g.d / 2 + 1.5 + Math.min(12, 0.25 * small);
+      const strip = dropSmall(off(sub(close(un(A, B), r), un(close(A, r), close(B, r))), -0.4), 3);
+      if (!strip.isEmpty()) add.push(off(strip, 0.9));
+    }
+    joined.push(pick.r);
+    rest.splice(rest.indexOf(pick.r), 1);
+  }
+  return fill(unionAll([...parts, ...add]));
+}
+
+// an.loops is the lettering, as closed loops in 0..1 units of a square. The cookie is a shape
+// around the lettering (hugging it, a rounded box or an oval) and the letters are the ridges.
+function runWord(an, p, wantMesh) {
+  const warnings = [];
+  const none = () => ({ empty: true, warnings: [an.from === 'text' ? 'Type a word to make its cutter.'
+    : 'No writing was found in this picture. Move "Ink threshold", or set whether the writing is dark or light.'] });
+  if (!an.loops.length) return none();
+  const sx = p.mirror ? -1 : 1, m = p.wordMargin, wt = p.wordWeight, oval = p.wordShape === 'oval';
+  const mk = K => ([ux, uy]) => [sx * (ux - 0.5) * K, -(uy - 0.5) * K];
+  const t0 = fromLoops(an.loops, mk(100), 0.01);
+  if (t0.isEmpty()) return none();
+  const b0 = t0.bounds(), d0 = Math.max(b0.max[0] - b0.min[0], b0.max[1] - b0.min[1]);
+  // how wide the lettering may be, so that with its margin the cookie comes out at the size asked for
+  const span = Math.max(8, (oval ? (p.size - 2 * m) / Math.SQRT2 : p.size - 2 * m) - 2 * wt);
+  const K1 = (span / d0) * 100;
+  let T = fromLoops(an.loops, mk(K1), 0.02);
+  if (an.from === 'image') T = dropSmall(T, 0.003 * T.area());          // dust and specks
+  if (Math.abs(wt) > 1e-6) T = off(T, wt);
+  if (T.isEmpty()) return { empty: true, warnings: ['The letters are too thin at this size and vanished. Raise "Letter weight".'] };
+
+  const tb = T.bounds(), tw = tb.max[0] - tb.min[0], th = tb.max[1] - tb.min[1];
+  const tcx = (tb.min[0] + tb.max[0]) / 2, tcy = (tb.min[1] + tb.max[1]) / 2;
+  // without the holes; offsets can leave slivers of no area behind, which are not pieces
+  const fill = cs => dropSmall(unionAll(cs.toPolygons().map(q => evenOdd([q]))), 0.5);
+  const count = cs => (cs.isEmpty() ? 0 : cs.decompose().map(k).length);
+  let s;
+  if (p.wordShape === 'box') {
+    const W = tw + 2 * m, H = th + 2 * m, r = Math.min(0.25 * Math.min(W, H), 8, 2.4 * m);
+    const rect = evenOdd([[[tcx - W / 2, tcy - H / 2], [tcx + W / 2, tcy - H / 2], [tcx + W / 2, tcy + H / 2], [tcx - W / 2, tcy + H / 2]]]);
+    s = off(off(rect, -r), r);
+  } else if (oval) {
+    const a = (Math.SQRT2 * tw) / 2 + m, b = (Math.SQRT2 * th) / 2 + m, ring = [];
+    for (let i = 0; i < 120; i++) { const t = (i / 120) * 2 * Math.PI; ring.push([tcx + a * Math.cos(t), tcy + b * Math.sin(t)]); }
+    s = evenOdd([ring]);
+  } else {
+    // follow the letters at the margin; lines, far-apart letters and dots that are still separate
+    // are then joined by the shortest bridges, so it is one cookie
+    s = joinPieces(fill(off(T, m)), Math.max(5, Math.min(2 * m + 2, 12)), fill);
+    const sm = p.smooth;
+    if (sm > 0.01) {
+      const closed = fill(close(s, sm)), opened = off(off(closed, -sm), sm);
+      // rounding off must not shave the cookie back into a letter (thin tails), nor split it
+      const safe = fill(un(opened, off(T, Math.min(m, 1.2))));
+      s = count(safe) === 1 ? safe : closed;
+    }
+  }
+  s = simp(s, 0.03);
+  if (s.isEmpty()) return none();
+  const b1 = s.bounds(), bx = (b1.min[0] + b1.max[0]) / 2, by = (b1.min[1] + b1.max[1]) / 2;
+  const f = p.size / Math.max(b1.max[0] - b1.min[0], b1.max[1] - b1.min[1]);
+  const K = K1 * f, cxu = 0.5 + (sx * bx) / K1, cyu = 0.5 - by / K1;
+  const S = k(k(s.translate(-bx, -by)).scale(f));
+  const L = k(k(T.translate(-bx, -by)).scale(f));
+  const toU = (x, y) => [cxu + (sx * x) / K, cyu - y / K];
+
+  let D = empty();
+  if (p.wordStyle === 'solid') D = L;
+  else if (p.wordStyle === 'outline') D = sub(off(L, p.line / 2), off(L, -p.line / 2));
+  D = inter(D, S);
+  if (!D.isEmpty()) D = simp(close(D, 0.3), 0.03);
+  if (wantMesh && p.wordStyle === 'solid' && !L.isEmpty() && open(L, 0.3).area() < 0.85 * L.area()) {
+    warnings.push('Some strokes are thinner than 0.6 mm and may not print. Raise "Letter weight" or the size, or pick a bolder font.');
+  }
+  return solidify(S, D, empty(), toU, warnings, null, p, wantMesh);
+}
+
+// ---- shapes -> preview polygons and the printable solid ---------------------------------------
+function solidify(S, D, hairShape, toU, warnings, glassesInfo, p, wantMesh) {
   const sb = S.bounds();
   const out = {
     outline: S.toPolygons(), details: D.toPolygons(), hair: hairShape.toPolygons(),

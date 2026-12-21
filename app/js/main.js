@@ -2,6 +2,7 @@
 
 import { loadModels, findFaces, analyze } from './detect.js';
 import { findPet, petFrame, analyzePet, petModelLoaded, snapDot, onPet } from './pet.js';
+import { analyzeWordText, analyzeWordImage, wordLines, FONTS } from './word.js';
 import { initManifold, build, DEFAULTS } from './cutter.js';
 import { make3mf } from './threemf.js';
 import { View3D } from './view3d.js';
@@ -14,21 +15,39 @@ const SAMPLE = { url: 'samples/ginsburg.jpg', name: 'Sample', note: 'Sample phot
 const mm = v => `${(+v).toFixed(v % 1 ? 1 : 0)} mm`;
 const mm2 = v => `${(+v).toFixed(2)} mm`;
 const pct = v => `${Math.round(v * 100)} %`;
+const signed = f => v => `${v > 0 ? '+' : ''}${f(v)}`;
+// who: only for that kind of cookie; not: for every kind but that one; src: only for that word source;
+// on(p, kind): greyed out when false
 const SPEC = {
   'c-photo': [
-    { id: 'framing', type: 'range', label: 'Framing around the face', min: 1.8, max: 4.2, step: 0.1, fmt: v => `${(+v).toFixed(1)} ×`, hint: 'Widen it if long hair or a hat is cut off.', petHint: 'Widen it if the ears are cut off.', reanalyze: true },
+    { id: 'framing', type: 'range', label: 'Framing around the face', min: 1.8, max: 4.2, step: 0.1, fmt: v => `${(+v).toFixed(1)} ×`, hint: 'Widen it if long hair or a hat is cut off.', petHint: 'Widen it if the ears are cut off.', not: 'word', reanalyze: true },
     { id: 'petWhole', type: 'check', label: 'Whole pet, not just the head', who: 'pet', reanalyze: true },
+    { id: 'wordSource', type: 'select', label: 'Make the word from', options: [['text', 'Typed words'], ['image', 'The picture']], who: 'word', reanalyze: true },
+    { id: 'wordText', type: 'text', label: 'Words', placeholder: 'Type a word', hint: 'Press Return to start a new line.', who: 'word', src: 'text', reanalyze: true },
+  ],
+  'c-letter': [
+    { id: 'wordFont', type: 'select', label: 'Lettering', options: FONTS.map(f => [f[0], f[1]]), src: 'text', reanalyze: true },
+    { id: 'wordAlign', type: 'select', label: 'Lines line up', options: [['center', 'In the middle'], ['left', 'On the left'], ['right', 'On the right']], src: 'text', reanalyze: true },
+    { id: 'lineGap', type: 'range', label: 'Line spacing', min: 0.6, max: 2.2, step: 0.02, fmt: pct, hint: 'How far apart the lines sit. 100 % is the height of the lettering.', src: 'text', reanalyze: true },
+    { id: 'letterGap', type: 'range', label: 'Letter spacing', min: -0.12, max: 0.6, step: 0.01, fmt: signed(pct), hint: 'Extra space between letters. Below zero pushes them together until they join.', src: 'text', reanalyze: true },
+    { id: 'wordInk', type: 'select', label: 'The writing is', options: [['auto', 'Auto'], ['dark', 'Dark on light'], ['light', 'Light on dark']], src: 'image', reanalyze: true },
+    { id: 'wordT', type: 'range', label: 'Ink threshold', min: 0.08, max: 0.9, step: 0.01, fmt: pct, hint: 'Lower picks up fainter writing, higher keeps only the darkest.', src: 'image', reanalyze: true },
+    { id: 'wordEdge', type: 'check', label: 'Ignore dark areas at the picture\'s edge', hint: 'Table edges, shadows and fingers. Turn off if a letter that touches the edge goes missing.', src: 'image', reanalyze: true },
+    { id: 'wordWeight', type: 'range', label: 'Letter weight', min: -0.6, max: 1.5, step: 0.1, fmt: signed(mm), hint: 'Thickens or thins every stroke. Thicker prints and stamps more cleanly.' },
+    { id: 'wordStyle', type: 'select', label: 'Letters are', options: [['solid', 'Pressed in, solid'], ['outline', 'Pressed in, outlines'], ['none', 'Not pressed in']] },
   ],
   'c-size': [
     { id: 'size', type: 'range', label: 'Size, longest side', min: 40, max: 160, step: 1, fmt: mm },
     { id: 'depth', type: 'range', label: 'Cutter depth', min: 8, max: 25, step: 0.5, fmt: mm, hint: 'How tall the cutting wall stands above the back plate.' },
     { id: 'dough', type: 'range', label: 'Cookie thickness', min: 3, max: 12, step: 0.5, fmt: mm, hint: 'How thick you roll the dough.' },
-    { id: 'imprint', type: 'range', label: 'Feature depth', min: 0.5, max: 8, step: 0.1, fmt: mm, hint: 'How deep the hair, eye, nose and mouth lines press into the cookie.' },
+    { id: 'imprint', type: 'range', label: 'Feature depth', min: 0.5, max: 8, step: 0.1, fmt: mm, hint: 'How deep the face lines or the letters press into the cookie.' },
     { id: 'line', type: 'range', label: 'Line width', min: 0.6, max: 2.4, step: 0.1, fmt: mm },
   ],
   'c-outline': [
-    { id: 'outlineT', type: 'range', label: 'Outline threshold', min: 0.15, max: 0.85, step: 0.01, fmt: pct, hint: 'Lower takes in more of the hair and edges, higher trims them.' },
-    { id: 'smooth', type: 'range', label: 'Outline smoothing', min: 0, max: 4, step: 0.1, fmt: mm, hint: 'Rounds off wisps and notches too fine to cut.' },
+    { id: 'wordShape', type: 'select', label: 'Cookie shape', options: [['hug', 'Follows the letters'], ['box', 'Rounded box'], ['oval', 'Oval']], who: 'word' },
+    { id: 'wordMargin', type: 'range', label: 'Space around the letters', min: 1.5, max: 15, step: 0.5, fmt: mm, who: 'word' },
+    { id: 'outlineT', type: 'range', label: 'Outline threshold', min: 0.15, max: 0.85, step: 0.01, fmt: pct, hint: 'Lower takes in more of the hair and edges, higher trims them.', not: 'word' },
+    { id: 'smooth', type: 'range', label: 'Outline smoothing', min: 0, max: 4, step: 0.1, fmt: mm, hint: 'Rounds off wisps and notches too fine to cut.', on: (p, kind) => kind !== 'word' || p.wordShape === 'hug' },
     { id: 'neck', type: 'check', label: 'Include neck and shoulders', who: 'person' },
     { id: 'hats', type: 'check', label: 'Include hat, glasses, headphones', who: 'person' },
   ],
@@ -62,12 +81,13 @@ const SPEC = {
   ],
 };
 const ALL = Object.values(SPEC).flat();
-const BASE = { ...DEFAULTS, framing: 2.6, petWhole: false };
+const BASE = { ...DEFAULTS, framing: 2.6, petWhole: false, wordSource: 'text', wordText: 'Happy\nBirthday', wordFont: 'round', wordAlign: 'center', letterGap: 0, lineGap: 1, wordInk: 'auto', wordT: 0.4, wordEdge: true };
 const META0 = { name: '', version: 1, material: 'PETG', designer: '', printer: '' };
 
 // ---- state --------------------------------------------------------------------------------------
-const FOLDS = ['size', 'outline', 'details', 'body', 'file'];
-// kind: what the photo is of. 'person' uses face landmarks; 'pet' uses the pet outline and the dots the user taps.
+const FOLDS = ['word', 'size', 'outline', 'details', 'body', 'file'];
+// kind: what the cookie is of. 'person' uses face landmarks; 'pet' uses the pet outline and the dots the
+// user taps; 'word' is lettering, typed or picked out of the picture.
 const state = { p: { ...BASE }, meta: { ...META0 }, open: {}, view: 'photo', source: null, faces: [], faceIndex: 0, kind: 'person', pet: null, petFrame: null, an: null, result: null, photoName: '', photoNote: '' };
 
 function loadSaved(extra) {
@@ -77,7 +97,7 @@ function loadSaved(extra) {
   for (const c of ALL) if (saved.p && typeof saved.p[c.id] === typeof BASE[c.id]) state.p[c.id] = saved.p[c.id];
   for (const key of Object.keys(META0)) if (saved.meta && saved.meta[key] !== undefined) state.meta[key] = saved.meta[key];
   if (saved.view === 'cookie' || saved.view === 'photo') state.view = saved.view;
-  if (saved.open && typeof saved.open === 'object') for (const f of FOLDS) state.open[f] = !!saved.open[f];
+  if (saved.open && typeof saved.open === 'object') for (const f of FOLDS) if (f in saved.open) state.open[f] = !!saved.open[f];
 }
 function save() {
   try { localStorage.setItem(STORE, JSON.stringify({ p: state.p, meta: state.meta, view: state.view, open: state.open })); } catch (e) { /* storage unavailable */ }
@@ -100,6 +120,10 @@ function renderControls() {
         const input = el('input', { type: 'range', id: c.id, min: c.min, max: c.max, step: c.step });
         row = el('div', { class: 'row' }, el('label', { for: c.id, text: c.label }), el('output', { id: `${c.id}-out`, for: c.id }), input, c.hint && el('p', { class: 'fine', text: c.hint }));
         input.addEventListener('input', () => { state.p[c.id] = +input.value; changed(c); });
+      } else if (c.type === 'text') {
+        const input = el('textarea', { id: c.id, rows: 3, maxlength: 160, placeholder: c.placeholder || '', spellcheck: 'false', autocapitalize: 'off' });
+        row = el('div', { class: 'field' }, el('label', { for: c.id, text: c.label }), input, c.hint && el('p', { class: 'fine', text: c.hint }));
+        input.addEventListener('input', () => { state.p[c.id] = input.value; changed(c); });
       } else if (c.type === 'check') {
         const input = el('input', { type: 'checkbox', id: c.id });
         const label = el('label', { for: c.id, text: c.label });
@@ -131,8 +155,12 @@ function renderControls() {
 function summaries() {
   const p = state.p, n = v => `${+(+v).toFixed(1)} mm`;
   $('s-size').textContent = `${Math.round(p.size)} mm cookie · features ${n(p.imprint)} deep`;
-  const isPet = state.kind === 'pet';
-  $('s-outline').textContent = (isPet ? [p.petWhole ? 'Whole pet' : 'Head only', `smoothing ${n(p.smooth)}`]
+  const isPet = state.kind === 'pet', isWord = state.kind === 'word';
+  const opt = (id, v) => (ALL.find(c => c.id === id).options.find(o => o[0] === v) || ['', ''])[1];
+  $('s-word').textContent = [p.wordSource === 'text' ? opt('wordFont', p.wordFont) : 'From the picture',
+    p.wordSource === 'text' ? `lines ${pct(p.lineGap)}` : '', p.wordSource === 'text' && p.letterGap ? `letters ${signed(pct)(p.letterGap)}` : '', opt('wordStyle', p.wordStyle).toLowerCase()].filter(Boolean).join(' · ');
+  $('s-outline').textContent = (isWord ? [opt('wordShape', p.wordShape), `${n(p.wordMargin)} around the letters`]
+    : isPet ? [p.petWhole ? 'Whole pet' : 'Head only', `smoothing ${n(p.smooth)}`]
     : [p.neck ? 'Head and shoulders' : 'Head only', p.hats ? 'with hat' : '', `smoothing ${n(p.smooth)}`]).filter(Boolean).join(' · ');
   const on = (isPet ? [p.eyesOn && 'eyes', p.noseOn && 'nose', p.mouthOn && 'mouth', p.trace !== 'off' && 'photo trace']
     : [p.hairOn && 'hairline', p.eyesOn && 'eyes', p.browsOn && 'eyebrows', p.noseOn && 'nose', p.mouthOn && 'mouth',
@@ -161,7 +189,7 @@ function drawSide() {
     ${dim(rx + rw + 10, doughY, ridgeTip, mm1(Math.min(p.imprint, p.dough)), 'deep', 'start')}
   </svg>`;
   const ridge = Math.min(p.depth, Math.max(1, p.depth - Math.max(0, p.dough - p.imprint)));
-  $('side-note').textContent = `Side view, pressed into the dough. The face lines stand ${mm1(ridge)} tall on a ${mm1(p.depth)} cutter and press ${mm1(Math.min(p.imprint, p.dough))} into a ${mm1(p.dough)} cookie.`;
+  $('side-note').textContent = `Side view, pressed into the dough. The ${state.kind === 'word' ? 'letters' : 'face lines'} stand ${mm1(ridge)} tall on a ${mm1(p.depth)} cutter and press ${mm1(Math.min(p.imprint, p.dough))} into a ${mm1(p.dough)} cookie.`;
 }
 
 function syncControls() {
@@ -170,21 +198,26 @@ function syncControls() {
   for (const c of ALL) {
     const input = $(c.id), v = state.p[c.id];
     if (c.type === 'check') input.checked = !!v;
-    else input.value = v;
+    else if (input.value !== String(v)) input.value = v;
     if (c.type === 'range') $(`${c.id}-out`).textContent = c.fmt(v);
     const row = document.querySelector(`[data-ctl="${c.id}"]`);
     let on = true;
     if (c.sub) on = !!state.p[c.sub];
     if (c.subNot) on = state.p[c.subNot[0]] !== c.subNot[1];
     if (c.subIs) on = state.p[c.subIs[0]] === c.subIs[1];
+    if (c.on) on = c.on(state.p, state.kind);
     row.classList.toggle('off', !on);
     for (const i of row.querySelectorAll('input,select')) i.disabled = !on;
-    row.hidden = !!c.who && c.who !== state.kind;
+    row.hidden = (!!c.who && c.who !== state.kind) || (!!c.not && c.not === state.kind) || (!!c.src && c.src !== state.p.wordSource);
     if (c.petHint) row.querySelector('.fine').textContent = state.kind === 'pet' ? c.petHint : c.hint;
   }
   $('k-person').setAttribute('aria-pressed', state.kind === 'person');
   $('k-pet').setAttribute('aria-pressed', state.kind === 'pet');
+  $('k-word').setAttribute('aria-pressed', state.kind === 'word');
   $('kind').hidden = !state.source;
+  $('g-word').hidden = state.kind !== 'word';
+  $('g-details').hidden = state.kind === 'word';
+  $('word-img-note').hidden = !(state.kind === 'word' && state.p.wordSource === 'image');
   for (const key of Object.keys(META0)) $(`m-${key}`).value = state.meta[key];
   $('v-photo').setAttribute('aria-pressed', state.view === 'photo');
   $('v-cookie').setAttribute('aria-pressed', state.view === 'cookie');
@@ -238,7 +271,8 @@ async function setPhoto(blob, name, note = '') {
     state.faces = await findFaces(state.source);
     state.faceIndex = 0;
     state.pet = null; state.petFrame = null;
-    state.kind = state.faces.length ? 'person' : 'pet';
+    // a picture added while making a word from a picture is the next word; otherwise go by what is in it
+    state.kind = state.kind === 'word' && state.p.wordSource === 'image' ? 'word' : state.faces.length ? 'person' : 'pet';
     if (state.kind === 'pet') await loadPet(true);
     renderFaces();
     syncControls();
@@ -296,17 +330,24 @@ function renderFaces() {
   });
 }
 
+let anSeq = 0;
 async function reanalyze() {
   if (!state.source) return;
+  const seq = ++anSeq;
   try {
-    if (state.kind === 'pet' && state.pet) {
+    if (state.kind === 'word') {
+      const an = state.p.wordSource === 'text' ? await analyzeWordText(state.p) : analyzeWordImage(state.source, state.p);
+      if (seq !== anSeq) return;                       // typing went on while the lettering loaded
+      state.an = an;
+    } else if (state.kind === 'pet' && state.pet) {
       state.an = analyzePet(state.source, state.pet, stablePetFrame());
     } else {
       status('Finding hair, face and outline…', 'busy');
       await new Promise(r => setTimeout(r, 20));
       state.an = await analyze(state.source, state.kind === 'person' ? state.faces[state.faceIndex] || null : null, state.p.framing);
     }
-    $('photo-note').textContent = state.an.kind === 'pet' && petDots().length ? 'Drag a dot to move it.' : state.photoNote;
+    $('photo-note').textContent = state.an.kind === 'word' ? (state.an.from === 'image' ? (state.an.cut ? 'The picture has a see-through background: everything in it is taken as the writing.' : `Writing found as ${state.an.light ? 'light on dark' : 'dark on light'}.`) : '')
+      : state.an.kind === 'pet' && petDots().length ? 'Drag a dot to move it.' : state.photoNote;
     petBar();
     showFilename();
     rebuild();
@@ -445,8 +486,8 @@ function rebuild() {
     status(warnings[0] || 'Nothing to cut.', 'error');
     return;
   }
-  const isPet = state.an.kind === 'pet';
-  if (!isPet && !state.an.hasFace) warnings.unshift(state.kind === 'pet' ? 'The pet model could not be loaded, so this is a plain outline. Check the connection and add the photo again.'
+  const isPet = state.an.kind === 'pet', isWord = state.an.kind === 'word';
+  if (!isPet && !isWord && !state.an.hasFace) warnings.unshift(state.kind === 'pet' ? 'The pet model could not be loaded, so this is a plain outline. Check the connection and add the photo again.'
     : 'No face was found, so this is an outline of the whole subject. Use "Trace from photo" for inner detail.');
   if (res.stats.pieces > 1) warnings.push('The model came out in more than one piece. Turn on a back plate thicker than 0.');
   drawFlat();
@@ -454,7 +495,7 @@ function rebuild() {
   view3d.setMesh(res.mesh.positions, res.mesh.indices, res.stats.label ? res.stats.label.depth : null);
   showStats(res.stats, warnings);
   $('export').disabled = false;
-  status(isPet ? (state.pet.step < 3 ? PET_ASK[state.pet.step] : 'Ready. Adjust the settings, then save the 3MF.') : state.an.hasFace ? 'Ready. Adjust the settings, then save the 3MF.' : 'Ready, outline only.', '');
+  status(isWord ? 'Ready. Adjust the settings, then save the 3MF.' : isPet ? (state.pet.step < 3 ? PET_ASK[state.pet.step] : 'Ready. Adjust the settings, then save the 3MF.') : state.an.hasFace ? 'Ready. Adjust the settings, then save the 3MF.' : 'Ready, outline only.', '');
 }
 
 function showStats(s, warnings) {
@@ -470,7 +511,7 @@ function showStats(s, warnings) {
     const side = Math.max(s.fullW, s.fullH);
     item('Cutter overall', `${s.fullW.toFixed(0)} × ${s.fullH.toFixed(0)} × ${s.height.toFixed(1)} mm`,
       side <= 180 ? 'fits A1 mini and larger' : side <= 256 ? 'needs a 256 mm bed or larger' : 'needs an H2 size bed');
-    item('Face lines', `${s.ridge.toFixed(1)} mm tall`, `${s.setback.toFixed(1)} mm below the edge`);
+    item(state.kind === 'word' ? 'Letters' : 'Face lines', `${s.ridge.toFixed(1)} mm tall`, `${s.setback.toFixed(1)} mm below the edge`);
     item('Plastic', `≈ ${(s.volume / 1000 * 1.25).toFixed(0)} g`, `${Math.round(s.tris / 1000)}k triangles`);
   }
   const w = $('warnings');
@@ -497,9 +538,18 @@ function drawFlat() {
   if (!an) return;
   const accent = css('--accent'), ink = css('--ink'), mat = css('--mat'), panel = css('--panel');
   g.fillStyle = mat; g.fillRect(0, 0, N, N);
-  if (state.view === 'photo' || !res || res.empty) g.drawImage(an.view, 0, 0, N, N);
+  // a word's cookie can be wider than the square its lettering was drawn in: zoom out to fit it
+  let z = 1;
+  if (an.kind === 'word' && res && !res.empty) {
+    let half = 0;
+    for (const poly of res.outline) for (const [x, y] of poly) { const [u, v] = res.toU(x, y); half = Math.max(half, Math.abs(u - 0.5), Math.abs(v - 0.5)); }
+    z = Math.min(1, 0.44 / Math.max(half, 1e-6));
+  }
+  const showPhoto = state.view === 'photo' || !res || res.empty;
+  if (showPhoto && an.paper) { g.fillStyle = an.paper; g.fillRect(0, 0, N, N); }
+  if (showPhoto) { const sz = N * z * (an.span || 1); g.drawImage(an.view, (N - sz) / 2, (N - sz) / 2, sz, sz); }
   if (!res || res.empty) return;
-  const toPx = (x, y) => { const [u, v] = res.toU(x, y); return [u * N, v * N]; };
+  const toPx = (x, y) => { const [u, v] = res.toU(x, y); return [N / 2 + (u - 0.5) * N * z, N / 2 + (v - 0.5) * N * z]; };
 
   if (state.view === 'photo') {
     // veil everything outside the cookie, then draw cut line and imprint lines
@@ -679,7 +729,8 @@ function stamp() {
   return `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 }
 function fileStem() {
-  const name = tidyName(state.meta.name || state.photoName || 'Face');
+  const typed = state.kind === 'word' && state.p.wordSource === 'text' ? wordLines(state.p.wordText).join(' ') : '';
+  const name = tidyName(state.meta.name || typed || (state.kind === 'word' ? state.photoName || 'Word' : state.photoName) || 'Face');
   return `${name}_CC_${stamp()}_v${state.meta.version}`;
 }
 function showFilename() { $('filename').textContent = `Saves as ${fileStem()}.3mf`; $('s-file').textContent = `${fileStem()}.3mf`; }
@@ -689,12 +740,15 @@ async function exportBlob() {
   const res = state.result;
   if (!res || !res.mesh) throw new Error('Nothing to export yet');
   const s = res.stats, p = state.p;
-  const description = `Cookie cutter with imprint details made from a photo. Cookie ${s.w.toFixed(0)} x ${s.h.toFixed(0)} mm, cutter overall ${s.fullW.toFixed(0)} x ${s.fullH.toFixed(0)} x ${s.height.toFixed(1)} mm. `
-    + `Cutting edge ${Math.min(p.edge, p.wall).toFixed(2)} mm wide, ${p.depth} mm deep. Face lines ${p.line} mm wide, stopping ${s.setback.toFixed(1)} mm below the edge for a ${p.imprint} mm imprint in ${p.dough} mm dough. `
-    + `${p.mirror ? 'Mirrored so the cookie matches the photo. ' : ''}Print back plate down, cutting edge up, no supports, 0.4 mm nozzle, 0.2 mm layers, 2 walls.`;
+  const isWord = state.kind === 'word', lines = isWord ? 'Letters' : 'Face lines';
+  const what = !isWord ? 'Cookie cutter with imprint details made from a photo.'
+    : `Cookie cutter of ${p.wordSource === 'text' ? `the words "${wordLines(p.wordText).join(' / ')}"` : 'a word traced from a picture'}, ${p.wordStyle === 'none' ? 'cut around the lettering with no imprint' : 'with the letters as imprint ridges'}.`;
+  const description = `${what} Cookie ${s.w.toFixed(0)} x ${s.h.toFixed(0)} mm, cutter overall ${s.fullW.toFixed(0)} x ${s.fullH.toFixed(0)} x ${s.height.toFixed(1)} mm. `
+    + `Cutting edge ${Math.min(p.edge, p.wall).toFixed(2)} mm wide, ${p.depth} mm deep. ${isWord ? lines : `${lines} ${p.line} mm wide,`} stopping ${s.setback.toFixed(1)} mm below the edge for a ${p.imprint} mm imprint in ${p.dough} mm dough. `
+    + `${p.mirror ? (isWord ? 'Mirrored so the cookie reads the right way round. ' : 'Mirrored so the cookie matches the photo. ') : ''}Print back plate down, cutting edge up, no supports, 0.4 mm nozzle, 0.2 mm layers, 2 walls.`;
   const blob = await make3mf(res.mesh.positions, res.mesh.indices, {
     title: fileStem(), designer: state.meta.designer.trim(), description,
-    application: 'Photo cookie cutter maker (MediaPipe + Manifold, in the browser)',
+    application: isWord ? 'Photo cookie cutter maker (Manifold, in the browser)' : 'Photo cookie cutter maker (MediaPipe + Manifold, in the browser)',
     project: 'COOKIE - Photo cookie cutters', materials: state.meta.material.trim(), printer: state.meta.printer.trim(),
     status: 'Design - not printed', version: `v${state.meta.version}`,
   });
@@ -736,7 +790,7 @@ function start(hot) {
   renderControls();
   for (const f of FOLDS) {
     const d = $(`g-${f}`);
-    d.open = !!state.open[f];
+    d.open = f === 'word' ? state.open[f] !== false : !!state.open[f];     // lettering starts open
     d.addEventListener('toggle', () => { state.open[f] = d.open; save(); });
   }
   syncControls();
@@ -749,6 +803,7 @@ function start(hot) {
   $('capture-file').addEventListener('change', e => { const f = e.target.files[0]; if (f) { state.meta.name = ''; setPhoto(f, 'Camera'); } e.target.value = ''; });
   $('k-person').addEventListener('click', () => setKind('person'));
   $('k-pet').addEventListener('click', () => setKind('pet'));
+  $('k-word').addEventListener('click', () => setKind('word'));
   dotEvents();
   $('camera').addEventListener('click', openCamera);
   $('cam-shoot').addEventListener('click', shoot);
@@ -770,12 +825,14 @@ function start(hot) {
   status('Loading the face models (about 20 MB, first visit only)…', 'busy');
   ready = Promise.all([loadModels(), initManifold()]);
   ready.then(async () => {
-    const q = new URLSearchParams(location.search).get('img');
+    const params = new URLSearchParams(location.search), q = params.get('img'), typed = params.get('word');
+    if (typed) { state.p.wordText = typed.slice(0, 160); state.p.wordSource = 'text'; }
     let url = SAMPLE.url, name = SAMPLE.name, note = SAMPLE.note;
     if (q) { const u = new URL(q, location.href); if (u.origin === location.origin) { url = u.href; name = u.pathname.split('/').pop(); note = ''; } }
     const r = await fetch(url);
     if (!r.ok) throw new Error(`could not load ${url}`);
     await setPhoto(await r.blob(), name, note);
+    if (typed) await setKind('word');                 // ?word=Hello opens straight on a word
   }).catch(e => {
     console.error(e);
     status(`Could not start: ${e.message || e}. Reload the page; if it persists, try Chrome, Edge, Firefox or Safari 16.4+.`, 'error');
@@ -783,6 +840,6 @@ function start(hot) {
 }
 
 // test hooks (also handy from the console)
-window.cookieApp = { state, exportBlob, rebuild, setPhoto, setKind, reanalyze, sync: () => { syncControls(); schedule(); } };
+window.cookieApp = { state, exportBlob, rebuild, setPhoto, setKind, reanalyze, sync: () => { syncControls(); schedule(); }, syncControls };
 
 if (window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data ?? null);

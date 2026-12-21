@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Photo cookie cutter maker</title>
-<meta name="claude:search" content="A tool that turns a portrait photo into a 3D-printable cookie cutter. Drop in a photo, or take one with the camera, adjust the size, cutter depth, imprint depth and the detection thresholds for the outline, hairline, eyes, eyebrows, nose and mouth, check the cookie preview and the 3D model, then save a 3MF file for a Bambu Lab or other printer. The photo is processed in the browser and is never uploaded. Also called a face cookie cutter generator or custom cookie stamp maker.">
+<meta name="claude:search" content="A tool that turns a portrait photo, a pet photo or a word into a 3D-printable cookie cutter. Drop in a photo, or take one with the camera, adjust the size, cutter depth, imprint depth and the detection thresholds for the outline, hairline, eyes, eyebrows, nose and mouth, check the cookie preview and the 3D model, then save a 3MF file for a Bambu Lab or other printer. Words can be typed on several lines, with a choice of lettering and adjustable line and letter spacing, or traced from a picture of a word. The photo is processed in the browser and is never uploaded. Also called a face cookie cutter generator or custom cookie stamp maker.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&family=Alfa+Slab+One&family=Archivo+Black&family=Caveat:wght@700&family=Fredoka:wght@700&family=Pacifico&display=swap">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js"}}</script>
 </head>
@@ -30,16 +30,21 @@
 <main class="work">
   <aside class="rail" id="rail" aria-label="Cutter settings">
     <section class="group" id="g-photo">
-      <h2>Photo</h2>
+      <h2>Photo or word</h2>
       <div class="drop" id="drop">
-        <p><strong>Drop a photo here</strong>, use Choose photo, or Take photo with this device's camera. A person or a pet: one clear face, looking at the camera, on a plain background works best.</p>
+        <p><strong>Drop a photo here</strong>, use Choose photo, or Take photo with this device's camera. A person or a pet: one clear face, looking at the camera, on a plain background works best. Or pick Word below to make a cookie of a name or a word.</p>
         <p class="fine">The photo stays in this browser. Nothing is uploaded.</p>
       </div>
-      <div class="kind" id="kind" hidden><span>This is a</span><div class="seg" role="group" aria-label="What the photo shows"><button type="button" id="k-person" aria-pressed="true">Person</button><button type="button" id="k-pet" aria-pressed="false">Pet</button></div></div>
+      <div class="kind" id="kind" hidden><span>This is a</span><div class="seg" role="group" aria-label="What the photo shows"><button type="button" id="k-person" aria-pressed="true">Person</button><button type="button" id="k-pet" aria-pressed="false">Pet</button><button type="button" id="k-word" aria-pressed="false">Word</button></div></div>
       <div class="faces" id="faces" hidden></div>
       <div id="c-photo"></div>
+      <p class="fine" id="word-img-note" hidden>Use Choose photo or Take photo to add a picture of the word: a logo, a drawing or handwriting. Dark writing on plain paper works best.</p>
       <p class="fine">That is all it needs: add a photo, then Save 3MF. Open a section below to fine-tune it.</p>
     </section>
+    <details class="group fold" id="g-word" hidden>
+      <summary><span class="fold-title">Lettering and spacing</span><span class="fold-sum" id="s-word"></span></summary>
+      <div class="fold-body"><div id="c-letter"></div></div>
+    </details>
     <details class="group fold" id="g-size">
       <summary><span class="fold-title">Size and depth</span><span class="fold-sum" id="s-size"></span></summary>
       <div class="fold-body"><div id="c-size"></div><div class="side" id="side" role="img" aria-label="Side view of the cutter pressed into the dough"></div><p class="fine" id="side-note"></p></div>
